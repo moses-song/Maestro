@@ -1,6 +1,7 @@
 name: Windows release
 on:
   push:
+    branches: ['release/**']
     tags: ['v*.*.*']
 
 permissions:
@@ -21,13 +22,25 @@ jobs:
           node-version: 24.24.0
           package-manager-cache: false
       - name: Check tag and package version
+        if: startsWith(github.ref, 'refs/tags/')
         shell: pwsh
         run: |
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           if ($env:GITHUB_REF_NAME -ne "v$version") { throw "Tag does not match package.json" }
       - run: npm ci --include=dev --include=optional --ignore-scripts --no-audit --no-fund
       - run: npm run build
-      - run: npm test
+      - name: Run test suite with failure annotations
+        shell: pwsh
+        run: |
+          $log = npm test 2>&1 | Tee-Object -Variable output
+          $result = $LASTEXITCODE
+          $log | Write-Output
+          if ($result -ne 0) {
+            $detail = ($output | Select-Object -Last 38) -join "`n"
+            $detail = $detail.Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Output "::error title=Windows test failure::$detail"
+            exit $result
+          }
       - name: Package and verify Windows applications
         shell: pwsh
         run: |
@@ -36,6 +49,7 @@ jobs:
             ./desktop/verify.ps1 -Zip "release/Maestro-Windows-$arch.zip"
           }
       - name: Publish verified archives and checksums
+        if: startsWith(github.ref, 'refs/tags/')
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
