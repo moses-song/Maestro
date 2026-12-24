@@ -25,6 +25,19 @@ function Copy-MaestroEntry($Zip, [string]$Entry, [string]$Destination) {
   [IO.Compression.ZipFileExtensions]::ExtractToFile($Zip.GetEntry($Entry), (Join-Path $app $Destination))
 }
 
+# TEMP can be a Windows 8.3 path while Get-ChildItem returns the long form.
+# Build entry names from each path component, independent of the parent path.
+function Add-MaestroEntries($Zip, [string]$Folder, [string]$Prefix) {
+  foreach ($item in (Get-ChildItem -LiteralPath $Folder)) {
+    $entry = $Prefix + $item.Name
+    if ($item.PSIsContainer) {
+      Add-MaestroEntries $Zip $item.FullName ($entry + '/')
+    } else {
+      $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($Zip, $item.FullName, $entry)
+    }
+  }
+}
+
 $stage = Join-Path $CacheDir ([guid]::NewGuid().ToString('N'))
 $app = Join-Path $stage 'app'
 $null = [IO.Directory]::CreateDirectory($app)
@@ -72,10 +85,7 @@ $archive = "Maestro-Windows-$Arch.zip"
 $artifact = Join-Path $OutDir $archive
 $zip = [IO.Compression.ZipFile]::Open("$stage.zip", [IO.Compression.ZipArchiveMode]::Create)
 try {
-  foreach ($file in (Get-ChildItem -LiteralPath $stage -File -Recurse)) {
-    $entry = $file.FullName.Substring($stage.Length + 1).Replace('\','/')
-    $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $file.FullName, $entry)
-  }
+  Add-MaestroEntries $zip $stage ''
 } finally { $zip.Dispose() }
 Copy-Item -LiteralPath "$stage.zip" -Destination $artifact -Force
 $checksum = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
