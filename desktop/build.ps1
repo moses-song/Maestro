@@ -65,8 +65,8 @@ $flags = @('/nologo','/target:winexe','/optimize+','/codepage:65001',"/platform:
   '/reference:System.dll','/reference:System.Core.dll','/reference:System.Windows.Forms.dll',
   '/reference:System.Drawing.dll',"/reference:$app\Microsoft.Web.WebView2.Core.dll",
   "/reference:$app\Microsoft.Web.WebView2.WinForms.dll")
-& $csc @flags "/out:$stage\Maestro.exe" desktop\Maestro.cs
-if ($LASTEXITCODE) { throw 'Windows launcher build failed' }
+$diagnostic = & $csc @flags "/out:$stage\Maestro.exe" desktop\Maestro.cs
+if ($LASTEXITCODE) { throw "Windows launcher build failed: $diagnostic" }
 
 $archive = "Maestro-Windows-$Arch.zip"
 $artifact = Join-Path $OutDir $archive

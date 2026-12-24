@@ -35,7 +35,8 @@ if (!$arm -and $env:PROCESSOR_ARCHITECTURE -eq 'AMD64') {
   [IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $destination)
   $env:MAESTRO_PACKAGE_TEST = $destination
   try {
-    node --test test/desktop.test.ts
-    if ($LASTEXITCODE) { throw 'Packaged preview test failed' }
+    $report = node --test test/desktop.test.ts
+    if ($LASTEXITCODE) { throw "Packaged preview test failed: $report" }
+    $report | Write-Output
   } finally { Remove-Item Env:MAESTRO_PACKAGE_TEST }
 }

@@ -44,9 +44,16 @@ jobs:
       - name: Package and verify Windows applications
         shell: pwsh
         run: |
-          foreach ($arch in 'x64','arm64') {
-            ./desktop/build.ps1 -Arch $arch
-            ./desktop/verify.ps1 -Zip "release/Maestro-Windows-$arch.zip"
+          try {
+            foreach ($arch in 'x64','arm64') {
+              ./desktop/build.ps1 -Arch $arch
+              ./desktop/verify.ps1 -Zip "release/Maestro-Windows-$arch.zip"
+            }
+          } catch {
+            $detail = "$($_.Exception.Message) $($_.ScriptStackTrace)"
+            $detail = $detail.Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Output "::error title=Windows $arch packaging::$detail"
+            throw
           }
       - name: Publish verified archives and checksums
         if: startsWith(github.ref, 'refs/tags/')
