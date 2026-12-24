@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { AlertCircle, CalendarDays, CheckCircle2, Menu, PanelLeftOpen, Plus, RefreshCw } from 'lucide-react'
+import { AlertCircle, CalendarDays, CheckCircle2, Plus, RefreshCw } from 'lucide-react'
 import 'pretendard/dist/web/variable/pretendardvariable.css'
 import './style.css'
 import './controls.css'
@@ -26,6 +26,7 @@ const blank: BoardState = {
   settings: { parallel: 2, review: 'always', skill: true },
 }
 const titles = { all: '업무 대시보드', review: '검토함', waiting: '대기열', stars: '즐겨찾기' }
+const narrowWindow = window.matchMedia('(max-width: 960px)')
 
 function App() {
   const [state, setState] = useState<BoardState>(blank)
@@ -37,8 +38,10 @@ function App() {
   const [account, showAccount] = useState(false)
   const previousScope = useRef<string | undefined>(undefined)
   const [selected, setSelected] = useState('')
+  const [narrow, setNarrow] = useState(narrowWindow.matches)
   const [drawer, setDrawer] = useState(false)
   const [collapsed, setCollapsed] = useState(false)
+  const compact = narrow ? !drawer : collapsed
   const [refreshing, setRefreshing] = useState(false)
   const [toast, setToast] = useState<{ text: string; error?: boolean }>()
   const [starred, setStarred] = useState<string[]>(() =>
@@ -108,6 +111,14 @@ function App() {
     }
   }, [updated])
   useEffect(() => {
+    const onResize = (event: MediaQueryListEvent) => {
+      setNarrow(event.matches)
+      setDrawer(false)
+    }
+    narrowWindow.addEventListener('change', onResize)
+    return () => narrowWindow.removeEventListener('change', onResize)
+  }, [])
+  useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (selected || modal || account) return
       if (e.key === 'Escape') setDrawer(false)
@@ -162,7 +173,7 @@ function App() {
   }
   const title = view === 'project' ? projectName(project, state.projects) : titles[view]
   return (
-    <div className={`app ${collapsed ? 'collapsed' : ''} ${drawer ? 'drawer' : ''}`}>
+    <div className={`app ${compact ? 'collapsed' : ''} ${drawer ? 'drawer' : ''}`}>
       {drawer && <button className="scrim" aria-label="사이드바 닫기" onClick={() => setDrawer(false)} />}
       <Sidebar
         state={state}
@@ -170,10 +181,8 @@ function App() {
         project={project}
         starred={state.tasks.filter((t) => starred.includes(t.id)).map((t) => t.id)}
         select={select}
-        hide={() => {
-          if (matchMedia('(max-width: 960px)').matches) setDrawer(false)
-          else setCollapsed(true)
-        }}
+        collapsed={compact}
+        toggle={() => (narrow ? setDrawer(!drawer) : setCollapsed(!collapsed))}
         showAccount={() => {
           setDrawer(false)
           showAccount(true)
@@ -195,14 +204,6 @@ function App() {
       <main>
         <div className="content">
           <header>
-            <button className="icon mobile-menu" aria-label="메뉴" onClick={() => setDrawer(true)}>
-              <Menu size={21} />
-            </button>
-            {collapsed && (
-              <button className="icon expand" onClick={() => setCollapsed(false)} title="사이드바 열기">
-                <PanelLeftOpen size={19} />
-              </button>
-            )}
             <div className="page-title">
               <h1 title={project || title}>{title}</h1>
               <p>

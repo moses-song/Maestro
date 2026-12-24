@@ -42,6 +42,20 @@ sealed partial class Shell
             await web.CoreWebView2.ExecuteScriptAsync("document.querySelector('#demo').click()");
             await WaitFor("document.querySelector('.home-switch') && document.querySelector('.open-task') && document.body.innerText.includes('체험 모드')");
             await Snapshot("demo");
+            await web.CoreWebView2.ExecuteScriptAsync("document.querySelector('#sidebar .brand button[aria-expanded=true]')?.click()");
+            await WaitFor(@"(() => {
+                const button = document.querySelector('#sidebar .brand button[aria-expanded=false]');
+                if (!button || !button.innerText.includes('펼치기')) return false;
+                const bar = document.querySelector('#sidebar').getBoundingClientRect();
+                const box = button.getBoundingClientRect();
+                return bar.left === 0 && bar.width > 0 && bar.width < 100 && bar.height === innerHeight
+                    && box.width > 0 && box.top >= 0 && box.top < 32 && box.right <= bar.right
+                    && document.querySelector('main').getBoundingClientRect().left >= bar.right;
+            })()");
+            await Snapshot("sidebar");
+            await web.CoreWebView2.ExecuteScriptAsync("document.querySelector('#sidebar .brand button').click()");
+            await WaitFor("document.querySelector('#sidebar .brand button[aria-expanded=true]') && document.querySelector('#sidebar .projects').offsetWidth > 0");
+            await web.CoreWebView2.ExecuteScriptAsync("document.querySelector('.scrim')?.click()");
             await web.CoreWebView2.ExecuteScriptAsync("document.querySelector('.primary.new').click()");
             await WaitFor("document.querySelector('form textarea')");
             await Snapshot("new-task");

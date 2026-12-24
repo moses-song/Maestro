@@ -192,7 +192,7 @@ aside {
 }
 .brand .icon {
   margin-left: auto;
-  color: #98a3b4;
+  color: #65748e;
 }
 aside nav,
 .projects,
@@ -858,17 +858,42 @@ header {
   white-space: nowrap;
   text-decoration: underline;
 }
-.mobile-menu,
 .scrim {
   display: none;
 }
-@media (min-width: 961px) {
-  .collapsed aside {
-    display: none;
-  }
-  .collapsed main {
-    margin-left: 0;
-  }
+.collapsed {
+  --aside: 64px;
+}
+.collapsed .brand {
+  justify-content: center;
+  padding: 18px 0 22px;
+}
+.sidebar-expand {
+  flex-direction: column;
+  gap: 4px;
+  width: 46px;
+  height: 53px;
+  padding: 0;
+  font-size: 12px;
+  letter-spacing: -0.02em;
+}
+.collapsed aside nav {
+  padding: 0 10px;
+  overflow-y: auto;
+}
+.collapsed nav .nav-item {
+  justify-content: center;
+  padding: 0;
+}
+.collapsed nav .nav-item svg {
+  width: 20px;
+  height: 20px;
+}
+.collapsed .project-title,
+.collapsed .project-search,
+.collapsed .projects,
+.collapsed .side-footer {
+  display: none;
 }
 @media (min-width: 1580px) {
   :root {
@@ -972,20 +997,15 @@ header {
   }
 }
 @media (max-width: 960px) {
-  aside {
-    display: none;
+  .app {
+    --aside: 56px;
+  }
+  .collapsed aside nav {
+    padding-inline: 6px;
+  }
+  .drawer aside {
     width: 248px;
     box-shadow: 6px 0 40px #15213e21;
-  }
-  .drawer aside,
-  .mobile-menu {
-    display: flex;
-  }
-  .mobile-menu {
-    margin-left: -6px;
-  }
-  .expand {
-    display: none;
   }
   .drawer .scrim {
     display: block;
@@ -993,9 +1013,6 @@ header {
     inset: 0;
     background: #14274c46;
     z-index: 2;
-  }
-  main {
-    margin: 0;
   }
   .content {
     padding: 25px 20px;
@@ -1052,8 +1069,22 @@ header {
   }
 }
 @media (max-width: 650px) {
+  .app {
+    --aside: 48px;
+  }
+  .collapsed .brand {
+    padding: 15px 0 17px;
+  }
+  .sidebar-expand {
+    width: 39px;
+    height: 48px;
+    font-size: 11.5px;
+  }
+  .collapsed aside nav {
+    padding-inline: 4px;
+  }
   .content {
-    padding: 21px 14px;
+    padding: 21px 10px;
   }
   header {
     margin-bottom: 21px;
