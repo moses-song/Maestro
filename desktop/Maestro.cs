@@ -13,8 +13,8 @@ using Microsoft.Web.WebView2.WinForms;
 [assembly: AssemblyTitle("Maestro")]
 [assembly: AssemblyProduct("Maestro")]
 [assembly: AssemblyCompany("moses-song")]
-[assembly: AssemblyVersion("0.2.1.0")]
-[assembly: AssemblyFileVersion("0.2.1.0")]
+[assembly: AssemblyVersion("0.2.2.0")]
+[assembly: AssemblyFileVersion("0.2.2.0")]
 
 static class Program
 {

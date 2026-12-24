@@ -185,6 +185,8 @@ export function dashboard(host: Host, root: string) {
             return json({ cwd: board.addProject(p.cwd) })
           case '/api/send':
             return json({ id: board.enqueue(p) })
+          case '/api/retry-writer':
+            return json({ id: board.retryWriter(p) })
           case '/api/settings':
             board.configure(p)
             break

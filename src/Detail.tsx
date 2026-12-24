@@ -294,6 +294,7 @@ export function Detail({
   const before = t.work?.stage === 'before'
   const awaitingReply = before || t.findings?.some((f) => f.code === 'question' || f.code === 'blocked')
   const waiting = t.status === 'waiting'
+  const held = t.status === 'stopped' && t.writerBlocked && t.queued && t.requestId
   const active = running || waiting
   const steering = !!(canSteer && steerId && steerId === t.requestId)
   const reserving = active && !steering
@@ -419,6 +420,11 @@ export function Detail({
             </small>
           </div>
           <h2 title={t.title}>{t.title}</h2>
+          {!!t.continuedFrom?.length && (
+            <div className="continuation-note">
+              Codex 원본은 그대로 두고, 이전 대화 기록을 이어받은 Maestro 세션에서 진행합니다.
+            </div>
+          )}
           <div className="head-path">
             <span title={t.cwd}>{t.cwd}</span>
             <Copy text={t.cwd} />
@@ -512,15 +518,49 @@ export function Detail({
                     <span>선행 업무 · {state.tasks.find((a) => a.id === t.queued?.after)?.title}</span>
                   )}
                   {t.status === 'stopped' && (
-                    <button
-                      className="text-btn"
-                      onClick={() => {
-                        setText(t.queued!.text)
-                        composer.current?.focus()
-                      }}
-                    >
-                      입력창에 복사
-                    </button>
+                    <>
+                      {held && (
+                        <span>
+                          {modelName(t.queued.model)} ·{' '}
+                          {efforts[t.queued.effort] || t.queued.effort || '기본'} ·{' '}
+                          {t.queued.access === 'read-only' ? '읽기 전용' : '폴더 수정'} · 첨부{' '}
+                          {t.queued.attachments?.length || 0}개
+                        </span>
+                      )}
+                      <div className="chips held-actions">
+                        {held && (
+                          <button
+                            type="button"
+                            className="primary"
+                            disabled={
+                              pending || saving || !state.connected || !!text.trim() || !!files.length
+                            }
+                            onClick={() =>
+                              action('retry-writer', { requestId: t.requestId }, () => {
+                                follow.current = true
+                                setTab('chat')
+                              })
+                            }
+                          >
+                            보류된 지시 다시 보내기
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="text-btn"
+                          disabled={pending || !!text.trim() || !!files.length}
+                          onClick={() => {
+                            const { text, attachments, model, effort, access, agent, reviewer } = t.queued!
+                            setText(text)
+                            setFiles(attachments || [])
+                            if (held) changeOptions({ model, effort, access, agent, reviewer })
+                            composer.current?.focus()
+                          }}
+                        >
+                          {held ? '불러와 수정' : '입력창에 복사'}
+                        </button>
+                      </div>
+                    </>
                   )}
                 </div>
               )}
@@ -551,15 +591,26 @@ export function Detail({
               submit={(params) => action('resolve', { request: req.id, ...params })}
             />
           ))}
-          {t.status === 'stopped' && (
-            <div className="inline-error">
-              <Bug size={15} />
-              {t.info}
+          {held ? (
+            <div className="continuation-note" role="status">
+              <strong>{t.info}</strong>
+              다시 보낼 때 원본이 계속 잠겨 있으면 마지막 완료 기록을 새 Codex 세션에 이어받습니다.
             </div>
+          ) : (
+            t.status === 'stopped' && (
+              <div className="inline-error">
+                <Bug size={15} />
+                {t.info}
+              </div>
+            )
           )}
           <div className="task-actions">
             <span>
-              {t.status === 'stopped' ? '기록 확인 후 다시 요청할 수 있습니다.' : t.info || 'Codex 세션'}
+              {held
+                ? '대화 탭에서 보류된 지시를 확인하세요.'
+                : t.status === 'stopped'
+                  ? '기록 확인 후 다시 요청할 수 있습니다.'
+                  : t.info || 'Codex 세션'}
             </span>
             {running || waiting ? (
               <button className="stop secondary" disabled={pending} onClick={() => action('cancel')}>
