@@ -4,7 +4,7 @@ import type { Transport, Payload, RpcId } from '../server/codex.ts'
 import { Board } from '../server/board.ts'
 import type { Saved } from '../server/store.ts'
 
-export function fake(initial: Saved | null = null) {
+export function fake(initial: Saved | null = null, previewClaude?: () => Promise<string>) {
   const calls: { method: string; params: Payload }[] = []
   const replies: { id: RpcId; result: Payload }[] = []
   const sessions: Payload[] = []
@@ -81,7 +81,9 @@ export function fake(initial: Saved | null = null) {
         saved = structuredClone(s)
       },
     },
-    resolve('skills/maestro-orchestrator/SKILL.md')
+    resolve('skills/maestro-orchestrator/SKILL.md'),
+    undefined,
+    previewClaude
   )
   return { board, calls, replies, sessions, rpc, stored: () => saved }
 }

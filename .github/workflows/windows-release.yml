@@ -1,0 +1,46 @@
+name: Windows release
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.24.0
+          package-manager-cache: false
+      - name: Check tag and package version
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ($env:GITHUB_REF_NAME -ne "v$version") { throw "Tag does not match package.json" }
+      - run: npm ci --include=dev --include=optional --ignore-scripts --no-audit --no-fund
+      - run: npm run build
+      - run: npm test
+      - name: Package and verify Windows applications
+        shell: pwsh
+        run: |
+          foreach ($arch in 'x64','arm64') {
+            ./desktop/build.ps1 -Arch $arch
+            ./desktop/verify.ps1 -Zip "release/Maestro-Windows-$arch.zip"
+          }
+      - name: Publish verified archives and checksums
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $assets = (Get-ChildItem -LiteralPath release -File).FullName
+          if ($assets.Count -ne 4) { throw 'Four release assets expected' }
+          $tag = $env:GITHUB_REF_NAME
+          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --verify-tag --title "Maestro $tag" --notes-file desktop/release-notes.md --latest

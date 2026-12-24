@@ -4,6 +4,7 @@ import { extname, join } from 'node:path'
 import type { Board } from './board.ts'
 import { launchFile, nativeAction } from './file-actions.ts'
 import type { BoardState } from '../src/types.ts'
+import { desktop } from './desktop.ts'
 
 export type Host = {
   board?: Board
@@ -100,6 +101,7 @@ export function dashboard(host: Host, root: string) {
           if (path === '/api/state')
             return json({
               ...host.snapshot(),
+              desktop,
               platform: process.platform,
               fileLinks: true,
               fileActions: true,

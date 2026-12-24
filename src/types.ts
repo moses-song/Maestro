@@ -154,6 +154,7 @@ export type MemoryInfo = {
   sampled: number
 }
 export type BoardState = {
+  desktop?: boolean
   demo?: boolean
   platform?: string
   connected: boolean
