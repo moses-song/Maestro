@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
-import { mkdirSync, mkdtempDisposableSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempDisposableSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { folders } from './demo-folders.ts'
@@ -13,13 +13,15 @@ test(
   { timeout: 18000 },
   async (t) => {
     const temp = mkdtempDisposableSync(join(tmpdir(), 'Maestro 체험 '))
-    t.after(() => temp.remove())
     const packaged = process.env.MAESTRO_PACKAGE_TEST
     const cwd = packaged ? resolve(packaged, 'app') : temp.path
     if (!packaged) {
       mkdirSync(join(cwd, 'dist'))
       writeFileSync(join(cwd, 'dist', 'index.html'), '<title>Maestro</title>')
-      for (const name of folders) mkdirSync(join(cwd, 'examples', name), { recursive: true })
+      // An alias can appear when the OS uses a short or redirected path for TEMP.
+      const data = join(cwd, 'samples')
+      for (const name of folders) mkdirSync(join(data, name), { recursive: true })
+      symlinkSync(data, join(cwd, 'examples'), 'junction')
     }
     const child = spawn(
       packaged ? join(cwd, 'node.exe') : process.execPath,
@@ -40,8 +42,10 @@ test(
       }
     )
     const closed = once(child, 'close')
-    t.after(() => {
+    t.after(async () => {
       if (child.exitCode === null) child.kill()
+      await closed
+      temp.remove()
     })
     const lines = createInterface({ input: child.stdout })
     let errors = ''
@@ -61,6 +65,10 @@ test(
     assert.equal(state.demo, true)
     assert.equal(state.tasks.length, 31)
     assert.equal(state.projects.length, folders.length)
+    assert.deepEqual(
+      state.projects.sort(),
+      folders.map((name) => realpathSync.native(join(cwd, 'examples', name))).sort()
+    )
     assert.ok(state.tasks.some((task: { status: string }) => task.status === 'review'))
     const items = await (await fetch(url + '/api/history?id=test2', { headers })).json()
     assert.ok(JSON.stringify(items).includes('주간일정.txt'))
