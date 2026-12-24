@@ -18,6 +18,7 @@ import {
   ListTodo,
   Loader,
   PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   Search,
   Settings2,
@@ -35,7 +36,8 @@ export function Sidebar({
   view,
   project,
   select,
-  hide,
+  collapsed,
+  toggle,
   showSettings,
   showAccount,
   showMemory,
@@ -46,7 +48,8 @@ export function Sidebar({
   view: View
   project: string
   select: (v: View, cwd?: string) => void
-  hide: () => void
+  collapsed: boolean
+  toggle: () => void
   showSettings: () => void
   showAccount: () => void
   showMemory: () => void
@@ -56,20 +59,48 @@ export function Sidebar({
   const [search, setSearch] = useState<string | null>(null)
   const input = useRef<HTMLInputElement>(null)
   const count = (status: Filter) => state.tasks.filter((t) => t.status === status).length
-  const primary = (key: View, icon: ReactNode, title: string, n: number) => (
-    <button className={'nav-item ' + (key === view ? 'active' : '')} onClick={() => select(key)}>
-      {icon}
-      {title}
-      {n > 0 && <small>{n}</small>}
-    </button>
-  )
+  const toggleLabel = collapsed ? '사이드바 펼치기' : '사이드바 접기'
+  const primary = (key: View, icon: ReactNode, title: string, n: number) => {
+    const label = n > 0 ? `${title} ${n}` : title
+    return (
+      <button
+        className={'nav-item ' + (key === view ? 'active' : '')}
+        aria-current={key === view ? 'page' : undefined}
+        aria-label={label}
+        title={collapsed ? label : undefined}
+        onClick={() => select(key)}
+      >
+        {icon}
+        {!collapsed && title}
+        {!collapsed && n > 0 && <small>{n}</small>}
+      </button>
+    )
+  }
   return (
-    <aside>
+    <aside id="sidebar">
       <div className="brand">
-        <img width={34} height={34} alt="" src="/maestro.svg" />
-        Maestro
-        <button className="icon" aria-label="사이드바 접기" onClick={hide}>
-          <PanelLeftClose size={18} />
+        {!collapsed && (
+          <>
+            <img width={34} height={34} alt="" src="/maestro.svg" />
+            Maestro
+          </>
+        )}
+        <button
+          className={collapsed ? 'primary sidebar-expand' : 'icon'}
+          title={toggleLabel}
+          aria-label={toggleLabel}
+          aria-expanded={!collapsed}
+          aria-controls="sidebar"
+          onClick={toggle}
+        >
+          {collapsed ? (
+            <>
+              <PanelLeftOpen size={21} />
+              펼치기
+            </>
+          ) : (
+            <PanelLeftClose size={18} />
+          )}
         </button>
       </div>
       <nav>

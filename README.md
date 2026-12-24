@@ -6,6 +6,15 @@
 
 ![예시 프로젝트 7개와 업무 31개가 표시된 Maestro 대시보드](./docs/screens/demo.png)
 
+<details>
+<summary>왼쪽 메뉴를 접었을 때 다시 여는 방법</summary>
+
+왼쪽 맨 위의 파란색 **펼치기**를 누르세요. 메뉴를 접은 상태에서도 그 아래 아이콘으로 대시보드, 검토함, 대기열, 즐겨찾기를 열 수 있습니다.
+
+![왼쪽 아이콘 막대 맨 위에 펼치기 버튼이 보이는 체험 화면](./docs/screens/sidebar.png)
+
+</details>
+
 ## Windows에서 시작하기
 
 **ZIP 다운로드 → 모두 압축 풀기 → `Maestro.exe` 더블클릭**
