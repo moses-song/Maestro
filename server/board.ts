@@ -78,6 +78,7 @@ const errorText = (e: unknown) =>
 export class Board {
   readonly results = new ResultFiles()
   private runtime?: Runtime
+  private readonly claudeRunner?: typeof runClaude
   private pressure = false
   private recycling = false
   get active() {
@@ -108,8 +109,20 @@ export class Board {
   private error = ''
   notify = (_id?: string) => {}
 
-  constructor(rpc: Transport, store: Store, skillPath: string, runtime?: Runtime) {
+  constructor(
+    rpc: Transport,
+    store: Store,
+    skillPath: string,
+    runtime?: Runtime,
+    previewClaude?: typeof runClaude
+  ) {
     this.runtime = runtime
+    // Preview boards have no live runtime or report writer. Never fall back to a CLI in a demo.
+    this.claudeRunner = runtime
+      ? runtime.claude
+        ? runtime.claudeRun || runClaude
+        : undefined
+      : previewClaude
     if (runtime) this.settings = { ...defaults }
     this.rpc = rpc
     this.store = store
@@ -181,7 +194,7 @@ export class Board {
         models.push(...result.data.filter((m: Payload) => !m.hidden).map(asModel))
         cursor = result.nextCursor
       } while (cursor)
-    if (this.runtime?.claude) models.push(...claudeModels)
+    if (this.claudeRunner) models.push(...claudeModels)
     check(models.length, '연결된 에이전트의 모델이 없습니다.')
     this.models = models
     this.connected = true
@@ -779,6 +792,7 @@ export class Board {
     t.info = agentNames[t.agent || 'codex'] + ' · 실행 중'
     this.notify()
     if (t.agent === 'claude') {
+      check(this.claudeRunner, 'Claude Code 연결을 확인하세요.')
       const resume = !!t.threadId
       const threadId = t.threadId || randomUUID()
       const turnId = randomUUID()
@@ -790,7 +804,7 @@ export class Board {
       this.save()
       const push = (item: Payload) => this.event('item/completed', { threadId, turnId, item })
       push({ type: 'userMessage', id: 'user-' + turnId, content: [{ type: 'text', text: run.input }] })
-      const answer = await (this.runtime?.claudeRun || runClaude)(
+      const answer = await this.claudeRunner(
         t.cwd,
         { agent: 'claude', model: job.model, effort: job.effort },
         run.input,

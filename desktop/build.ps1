@@ -88,12 +88,11 @@ if ($Smoke) {
   Write-Host "Testing extracted archive in $qa"
   & $csc @flags /define:SMOKE "/out:$qa\Maestro.Test.exe" desktop\Maestro.cs desktop\Smoke.cs
   if ($LASTEXITCODE) { throw 'Smoke test build failed' }
-  $env:MAESTRO_SMOKE_DIR = $qa
-  $env:CODEX_HOME = Join-Path $qa 'empty'
-  $env:CODEX_BIN = Join-Path $qa 'missing-codex.exe'
-  $env:CLAUDE_BIN = Join-Path $qa 'missing-claude.exe'
-  $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
-  $test = Start-Process -FilePath "$qa\Maestro.Test.exe" -WindowStyle Hidden -WorkingDirectory $qa -PassThru
+  $previous = $env:MAESTRO_SMOKE_DIR
+  try {
+    $env:MAESTRO_SMOKE_DIR = $qa
+    $test = Start-Process -FilePath "$qa\Maestro.Test.exe" -WindowStyle Hidden -WorkingDirectory $qa -PassThru
+  } finally { $env:MAESTRO_SMOKE_DIR = $previous }
   if (!$test.WaitForExit(60000)) { throw 'Desktop smoke test timed out' }
   Get-Content -LiteralPath "$qa\result.txt" -Encoding UTF8
   if ($test.ExitCode -ne 0) { throw 'Desktop smoke test failed' }

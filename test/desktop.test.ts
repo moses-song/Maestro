@@ -64,6 +64,22 @@ test(
     assert.ok(state.tasks.some((task: { status: string }) => task.status === 'review'))
     const items = await (await fetch(url + '/api/history?id=test2', { headers })).json()
     assert.ok(JSON.stringify(items).includes('주간일정.txt'))
+    const sent = await fetch(url + '/api/send', {
+      method: 'POST',
+      headers: { ...headers, origin: url, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        text: '체험 요청',
+        cwd: join(cwd, 'examples', folders[0]),
+        agent: 'claude',
+        model: 'sonnet',
+        effort: 'medium',
+        access: 'workspace-write',
+      }),
+    })
+    assert.equal(sent.status, 200)
+    const { id } = await sent.json()
+    const history = await (await fetch(url + '/api/history?id=' + id, { headers })).json()
+    assert.match(JSON.stringify(history), /체험용 답변/)
     child.stdin.write('close\n')
     assert.equal((await closed)[0], 0, errors)
     await assert.rejects(fetch(url))

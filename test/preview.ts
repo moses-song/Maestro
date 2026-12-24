@@ -1,7 +1,6 @@
 import { sample } from '../server/memory.ts'
 import { spawn } from 'node:child_process'
 import { defaults } from '../src/types.ts'
-import { claudeModels } from '../server/claude.ts'
 import { resolve } from 'node:path'
 import { existsSync } from 'node:fs'
 import { desktop, ready } from '../server/desktop.ts'
@@ -9,7 +8,10 @@ import { dashboard } from '../server/http.ts'
 import { fake, flush, complete, job } from './fixture.ts'
 import { folders } from './demo-folders.ts'
 
-const { board, sessions, rpc } = fake()
+const { board, sessions, rpc } = fake(
+  null,
+  async () => '체험용 답변입니다. 실제 Claude Code 요청은 전송되지 않았습니다.'
+)
 const read = rpc.call.bind(rpc)
 rpc.call = async (method, params) => {
   const result = await read(method, params)
@@ -82,7 +84,6 @@ const { notify, server } = dashboard(
         codex: { installed: true, signedIn: true, label: '테스트 Codex' },
         claude: { installed: true, signedIn: true, label: '테스트 Claude' },
       },
-      models: [...board.snapshot().models, ...claudeModels],
     }),
     reconnect: async () => {},
     launch: async (target, action) => {

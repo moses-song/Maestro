@@ -31,6 +31,10 @@ sealed partial class Shell
     async void Smoke()
     {
         try {
+            Environment.SetEnvironmentVariable("CODEX_HOME", Path.Combine(Program.Data, "empty"));
+            Environment.SetEnvironmentVariable("CODEX_BIN", Path.Combine(Program.Data, "missing-codex.exe"));
+            Environment.SetEnvironmentVariable("CLAUDE_BIN", Path.Combine(Program.Data, "missing-claude.exe"));
+            Environment.SetEnvironmentVariable("PATH", Environment.SystemDirectory);
             await Task.Delay(300);
             if (!htmlReady) throw new Exception("WebView2 initialization failed");
             await WaitFor("document.querySelector('#demo')");
