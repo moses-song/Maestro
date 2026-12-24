@@ -1,0 +1,4 @@
+interface:
+  display_name: "Maestro 부산물 정리"
+  short_description: "완료한 업무의 임시 파일을 확인하고 선택한 항목만 정리합니다"
+  default_prompt: "$maestro-cleanup 스킬로 완료된 업무의 임시 파일 정리를 도와줘."
