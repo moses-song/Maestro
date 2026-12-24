@@ -32,9 +32,9 @@ jobs:
       - name: Run test suite with failure annotations
         shell: pwsh
         run: |
-          $log = npm test 2>&1 | Tee-Object -Variable output
+          $output = npm test 2>&1
           $result = $LASTEXITCODE
-          $log | Write-Output
+          $output | Write-Output
           if ($result -ne 0) {
             $detail = ($output | Select-Object -Last 38) -join "`n"
             $detail = $detail.Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')

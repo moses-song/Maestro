@@ -2,7 +2,7 @@ import { sample } from '../server/memory.ts'
 import { spawn } from 'node:child_process'
 import { defaults } from '../src/types.ts'
 import { resolve } from 'node:path'
-import { existsSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { desktop, ready } from '../server/desktop.ts'
 import { dashboard } from '../server/http.ts'
 import { fake, flush, complete, job } from './fixture.ts'
@@ -34,12 +34,11 @@ const titles = [
   '정산 자동화 스크립트 검증',
   '프로젝트 진행 상황 정리',
 ]
-const project = (i: number) =>
-  desktop
-    ? resolve('examples', folders[i % folders.length])
-    : i === 2
-      ? resolve('.')
-      : resolve(folders[i % folders.length])
+// Use the same canonical path for imported sessions and newly queued jobs.
+const examples = folders.map((name, index) =>
+  desktop ? realpathSync.native(resolve('examples', name)) : resolve(index === 2 ? '.' : name)
+)
+const project = (i: number) => examples[i % examples.length]
 for (let i = 0; i < 29; i++) {
   const time = Date.now() / 1000 - (i * 561 + 180)
   sessions.push({
