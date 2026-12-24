@@ -11,6 +11,8 @@ import { AccountPanel, SettingsForm } from './Controls.tsx'
 import { Detail } from './Detail.tsx'
 import { Sidebar, Summary, TaskList, type View, type Filter } from './Dashboard.tsx'
 
+const appBridge = (window as Window & { chrome?: { webview?: { postMessage: (value: string) => void } } })
+  .chrome?.webview
 const blank: BoardState = {
   connected: false,
   connecting: true,
@@ -186,6 +188,7 @@ function App() {
         }}
         addProject={() => {
           setDrawer(false)
+          if (state.demo) return report('체험 모드에서는 예시 프로젝트만 사용합니다.')
           setModal('project')
         }}
       />
@@ -214,6 +217,15 @@ function App() {
               </p>
             </div>
             <div className="head-actions">
+              {state.desktop && appBridge && (
+                <button
+                  type="button"
+                  className="secondary home-switch"
+                  onClick={() => appBridge.postMessage('home')}
+                >
+                  시작 화면
+                </button>
+              )}
               <button
                 className="sync"
                 title={state.synced ? dt(state.synced) + ' 동기화' : '새로고침'}

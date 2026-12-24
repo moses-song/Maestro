@@ -12,17 +12,19 @@ import { emptyAccounts, SignIn } from './accounts.ts'
 import { sample, rss } from './memory.ts'
 import { defaults } from '../src/types.ts'
 import { check } from './policy.ts'
+import { desktop, ready } from './desktop.ts'
 
 const root = resolve(import.meta.dirname, '..')
 const dist = resolve(root, 'dist')
-const port = Number(process.env.PORT || 4317)
+const port = desktop ? 0 : Number(process.env.PORT || 4317)
 if (!existsSync(resolve(dist, 'index.html'))) throw new Error('먼저 npm run build를 실행하세요.')
 const userSkill = resolve(
   process.env.CODEX_HOME || resolve(homedir(), '.codex'),
   'skills/maestro-orchestrator/SKILL.md'
 )
 const skill = existsSync(userSkill) ? userSkill : resolve(root, 'skills/maestro-orchestrator/SKILL.md')
-const folder = resolve(root, '.local')
+const folder =
+  desktop && process.env.MAESTRO_DATA_DIR ? resolve(process.env.MAESTRO_DATA_DIR) : resolve(root, '.local')
 let rpc: Codex | undefined
 let connecting = false,
   cleaning = false,
@@ -179,7 +181,8 @@ const host: Host = {
 }
 const { server, notify, hasClients } = dashboard(host, dist)
 server.listen(port, '127.0.0.1', () => {
-  console.log(`Maestro · http://127.0.0.1:${port}`)
+  const url = ready(server, () => !!host.board?.busy(), shutdown)
+  console.log('Maestro · ' + url)
   void host.reconnect()
 })
 

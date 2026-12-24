@@ -8,7 +8,7 @@
   },
   "private": true,
   "type": "module",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "engines": {
     "node": ">=24.0.0"
   },
@@ -19,6 +19,7 @@
     "start": "node server/index.ts",
     "predemo": "npm run setup",
     "demo": "node test/preview.ts",
+    "package:win": "powershell.exe -NoProfile -File desktop/build.ps1",
     "test": "node --test test/*.test.ts",
     "check:codex": "node scripts/check-codex.ts"
   },
@@ -35,6 +36,7 @@
     "@types/node": "^24.10.0",
     "@types/react": "^19.2.7",
     "@types/react-dom": "^19.2.3",
+    "esbuild": "0.28.2",
     "prettier": "^3.10.3",
     "typescript": "^5.9.3",
     "vite": "^7.3.0"

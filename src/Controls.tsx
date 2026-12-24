@@ -56,14 +56,16 @@ export function AccountPanel({
     <Modal title="계정 및 에이전트" onClose={close}>
       <div className="form accounts">
         <p className="explain">
-          이 PC의 CLI 계정과 연결합니다. 계정 변경과 로그아웃은 같은 인증을 사용하는 다른 창에도 영향을 줄 수
-          있습니다.
+          {state.demo
+            ? '예시 계정입니다. 실제 계정을 연결하려면 내 업무를 여세요.'
+            : '이 PC의 계정을 사용합니다. 계정을 바꾸거나 로그아웃하면 같은 계정을 쓰는 다른 창에도 영향을 줄 수 있습니다.'}
         </p>
         {agents.map((a) => {
           const acct = state.accounts?.[a]
           const signed = acct?.signedIn
           const login = state.login?.agent === a ? state.login : undefined
-          const lock = pending || busy || !!(state.login && !state.login.error) || state.connecting
+          const lock =
+            state.demo || pending || busy || !!(state.login && !state.login.error) || state.connecting
           return (
             <section className="account-card" key={a}>
               <div className="heading-row">
@@ -156,12 +158,16 @@ export function AccountPanel({
             종료하고 다시 시작하세요.
           </p>
         )}
-        {busy && <p className="explain">진행 또는 대기 중인 업무가 끝나면 계정을 변경할 수 있습니다.</p>}
+        {busy && !state.demo && (
+          <p className="explain">진행 또는 대기 중인 업무가 끝나면 계정을 변경할 수 있습니다.</p>
+        )}
         {error && <div className="inline-error">{error}</div>}
         <footer>
           <button
             className="secondary"
-            disabled={busy || state.connecting || pending || !!(state.login && !state.login.error)}
+            disabled={
+              state.demo || busy || state.connecting || pending || !!(state.login && !state.login.error)
+            }
             onClick={() =>
               void perform(async () => {
                 await api('account', { action: 'refresh' })

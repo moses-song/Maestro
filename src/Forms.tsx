@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { ArrowUp, FolderPlus } from 'lucide-react'
 import { Roles, Attach } from './Controls.tsx'
 import type { BoardState, Prompt } from './types.ts'
-import { api, Modal, ModelFields, pickOptions, usePending, type Report } from './common.tsx'
+import { api, Modal, ModelFields, pickOptions, projectName, usePending, type Report } from './common.tsx'
 
 type FormProps = {
   account: () => void
@@ -25,15 +25,17 @@ export function CreateForm({
   selectTask,
   onlyProject,
 }: FormProps & { onlyProject: boolean }) {
-  const [folder, setFolder] = useState(onlyProject ? '' : project || state.home)
-  const [adding, setAdding] = useState(onlyProject)
+  // The portable app's working directory contains the program itself.
+  const folders = state.desktop ? state.projects : [...new Set([...state.projects, state.home])]
+  const initial = project || (state.desktop ? folders[0] : state.home) || ''
+  const [folder, setFolder] = useState(onlyProject ? '' : initial)
+  const [adding, setAdding] = useState(onlyProject || !initial)
   const [title, setTitle] = useState('')
   const [text, setText] = useState('')
   const [options, setOptions] = useState(() => pickOptions(state.models))
   const [files, setFiles] = useState<NonNullable<Prompt['attachments']>>([])
   const [after, setAfter] = useState('')
   const { pending, perform, error } = usePending(report)
-  const folders = [...new Set([...state.projects, state.home])]
   function submit() {
     void perform(async () => {
       if (onlyProject) {
@@ -71,7 +73,7 @@ export function CreateForm({
             <input
               required
               autoFocus
-              placeholder={state.home}
+              placeholder={state.desktop ? '프로젝트 폴더 경로를 붙여넣으세요' : state.home}
               value={folder}
               onChange={(e) => setFolder(e.target.value)}
             />
@@ -88,23 +90,23 @@ export function CreateForm({
             >
               {folders.map((c) => (
                 <option key={c} value={c}>
-                  {c}
+                  {state.demo ? projectName(c, folders) : c}
                 </option>
               ))}
-              <option value="">＋ 다른 폴더 경로 입력</option>
+              {!state.demo && <option value="">＋ 다른 폴더 경로 입력</option>}
             </select>
           )}
         </label>
         {adding && (
           <div className="field-hint">
             이 PC에 있는 폴더의 전체 경로를 입력하세요.
-            {!onlyProject && (
+            {!onlyProject && initial && (
               <button
                 type="button"
                 className="text-btn"
                 onClick={() => {
                   setAdding(false)
-                  setFolder(project || state.home)
+                  setFolder(initial)
                 }}
               >
                 목록에서 선택
