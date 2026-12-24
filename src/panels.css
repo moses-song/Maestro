@@ -561,6 +561,25 @@ dialog::backdrop {
   color: #72819b;
   font-size: 13px;
 }
+.held-actions {
+  margin-top: 8px;
+  gap: 8px;
+}
+.continuation-note {
+  margin: 6px 0;
+  color: #415781;
+  font-size: 13px;
+  line-height: 1.55;
+}
+.sheet-bottom .continuation-note {
+  background: #f3f6ff;
+  padding: 10px 14px;
+  border-radius: 10px;
+}
+.continuation-note strong {
+  display: block;
+  color: #243861;
+}
 .approval {
   background: #f6f3ff;
   color: #463b70;

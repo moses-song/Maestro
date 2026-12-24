@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { ResultFiles } from './result-files.ts'
+import { heldMessage, isWriterConflict, resumeOrContinue, WriterBlocked } from './continuation.ts'
 import { realpathSync, statSync } from 'node:fs'
 import { isAbsolute, normalize } from 'node:path'
 import type {
@@ -134,6 +135,18 @@ export class Board {
     )
     this.projects = new Set(saved.projects)
     for (const t of saved.tasks) {
+      // Recover an unsubmitted request saved by an older version without replaying it on startup.
+      if (
+        t.status === 'stopped' &&
+        t.queued &&
+        !t.started &&
+        t.threadId &&
+        t.agent !== 'claude' &&
+        isWriterConflict(t.info, t.threadId)
+      ) {
+        t.writerBlocked = true
+        t.info = heldMessage
+      }
       if (t.status === 'running' || t.status === 'waiting' || t.needsInput) {
         if (t.next) t.next.paused = true
         t.status = 'stopped'
@@ -240,6 +253,11 @@ export class Board {
 
   private async loadThreads() {
     if (this.runtime?.codex === false) return
+    const sources = new Map(
+      [...this.tasks.values()].flatMap((t) =>
+        (t.continuedFrom || []).map((source) => [source.threadId, source.updatedAt] as const)
+      )
+    )
     const seen = new Set<string>()
     const changed: Payload[] = []
     let cursor
@@ -249,13 +267,17 @@ export class Board {
         if (!t.cwd || t.parentThreadId || t.ephemeral) continue
         seen.add(t.id)
         const known = this.byThread.get(t.id)
+        // Hide unchanged originals, but keep later activity in the original thread independent.
+        if (!known && t.updatedAt <= (sources.get(t.id) ?? -1)) continue
         if (known && this.runs.has(known.id)) continue
         // Another client can finish a turn without changing the second-resolution timestamp.
         const watch = known?.status === 'history' && Date.now() - t.updatedAt * 1000 < 300000
         if (known && !watch && this.timestamps.get(t.id) === t.updatedAt) continue
         const cwd = normalize(t.cwd)
+        let taskId = t.id
+        while (!known && this.tasks.has(taskId)) taskId = 'original-' + taskId
         const task: Task = known ?? {
-          id: t.id,
+          id: taskId,
           threadId: t.id,
           title: titleOf(t),
           cwd,
@@ -276,7 +298,7 @@ export class Board {
           })
         }
         this.remember(task)
-        if (!task.managed || watch || t.updatedAt * 1000 > task.updated) changed.push(t)
+        if (!task.managed || task.writerBlocked || watch || t.updatedAt * 1000 > task.updated) changed.push(t)
         else this.timestamps.set(t.id, t.updatedAt)
       }
       cursor = page.nextCursor
@@ -293,7 +315,8 @@ export class Board {
       Array.from({ length: 4 }, async () => {
         let t
         while ((t = changed.shift())) {
-          const task = this.byThread.get(t.id)!
+          const task = this.byThread.get(t.id)
+          if (!task) continue
           try {
             const { data } = await this.rpc.call('thread/turns/list', {
               threadId: t.id,
@@ -301,8 +324,19 @@ export class Board {
               sortDirection: 'desc',
               itemsView: 'notLoaded',
             })
-            if (this.runs.has(task.id) || task.status === 'waiting') continue
+            if (this.byThread.get(t.id) !== task || this.runs.has(task.id) || task.status === 'waiting')
+              continue
             const last = data[0]
+            if (task.writerBlocked && task.queued) {
+              if (last?.id && last.id !== task.lastTurn) {
+                task.info = '다른 창에서 새 응답이 추가됐습니다. 기록을 확인한 뒤 다시 보내세요.'
+                task.lastTurn = last.id
+                task.updated = Math.max(task.updated, t.updatedAt * 1000)
+                this.save()
+              }
+              this.timestamps.set(t.id, t.updatedAt)
+              continue
+            }
             if (
               !task.managed ||
               (last &&
@@ -413,6 +447,14 @@ export class Board {
     t.next = undefined
     this.save()
   }
+  retryWriter(input: Payload) {
+    const t = this.get(input.id)
+    check(
+      t.writerBlocked && t.status === 'stopped' && t.queued && t.requestId && t.requestId === input.requestId,
+      '이미 처리됐거나 변경된 요청입니다. 최신 대화를 확인하세요.'
+    )
+    return this.enqueue({ ...t.queued, id: t.id })
+  }
   private releaseNext(t: Task) {
     const next = t.next
     if (!next || next.paused || t.status !== 'done') return false
@@ -503,6 +545,7 @@ export class Board {
       checking: false,
       access: job.access,
       queued: job,
+      writerBlocked: undefined,
       info: '실행 대기',
       verified: false,
       attention: false,
@@ -702,8 +745,15 @@ export class Board {
       this.runs.set(task.id, run)
       this.save()
       void this.execute(run).catch((e) => {
-        if (this.runs.get(task.id) === run)
-          this.finish(run, 'stopped', run.cancelling ? '실행 중단됨' : errorText(e))
+        if (this.runs.get(task.id) !== run) return
+        if (e instanceof WriterBlocked && !run.cancelling && !run.turn) {
+          task.writerBlocked = true
+          if (task.threadId) this.timestamps.delete(task.threadId)
+        }
+        let reason = errorText(e)
+        if (run.attached && task.threadId && isWriterConflict(reason, task.threadId))
+          reason = 'Codex 전송 결과를 확인할 수 없습니다. 재전송 전에 원본 대화 기록을 확인하세요.'
+        this.finish(run, 'stopped', run.cancelling ? '실행 중단됨' : reason)
       })
     }
     this.notify()
@@ -845,23 +895,35 @@ export class Board {
       model: job.model,
     }
     const fresh = !t.threadId
-    const response = fresh
-      ? await this.rpc.call('thread/start', args)
-      : await this.rpc.call('thread/resume', { ...args, threadId: t.threadId, excludeTurns: true })
+    const { response, source } = fresh
+      ? { response: await this.rpc.call('thread/start', args), source: undefined }
+      : await resumeOrContinue(this.rpc, t, args, () => this.runs.get(t.id) === run && !run.cancelling, dir)
     if (this.runs.get(t.id) !== run) return
     const th = response.thread
-    check(fresh || th.id === t.threadId, '다른 세션이 반환되어 요청을 멈췄습니다.')
+    check(fresh || source || th.id === t.threadId, '다른 세션이 반환되어 요청을 멈췄습니다.')
+    if (source) {
+      this.byThread.delete(source.threadId)
+      this.timestamps.delete(source.threadId)
+      t.continuedFrom = [...(t.continuedFrom || []), source]
+      // A concurrent sync can discover the new fork before thread/fork returns.
+      const imported = this.byThread.get(th.id)
+      if (imported && !imported.managed) this.tasks.delete(imported.id)
+    }
     t.threadId = th.id
     run.attached = true
     this.remember(t)
     this.save()
-    check(th.status?.type !== 'active', '이 세션은 다른 곳에서 실행 중입니다.')
+    if (th.status?.type === 'active')
+      throw new WriterBlocked('다른 창에서 진행 중인 작업이 있습니다. 끝난 뒤 다시 보내세요.')
     check(dir(response.cwd) === t.cwd, '작업 폴더가 일치하지 않습니다.')
     check(
       response.sandbox?.type === (job.access === 'read-only' ? 'readOnly' : 'workspaceWrite'),
       '요청한 실행 권한을 설정하지 못했습니다.'
     )
-    if (fresh) await this.rpc.call('thread/name/set', { threadId: t.threadId, name: t.title }).catch(() => {})
+    if (fresh || source)
+      await this.rpc
+        .call('thread/name/set', { threadId: t.threadId, name: source ? 'Maestro · ' + t.title : t.title })
+        .catch(() => {})
     if (this.runs.get(t.id) !== run) return
     if (run.cancelling) return this.finish(run, 'stopped', '실행 전 취소됨')
     const input: Payload[] = [{ type: 'text', text: run.input, text_elements: [] }]

@@ -90,6 +90,8 @@ export type Task = {
   title: string
   cwd: string
   threadId?: string
+  continuedFrom?: { threadId: string; lastTurn: string; updatedAt: number }[]
+  writerBlocked?: boolean
   status: Status
   model: string
   effort: string
