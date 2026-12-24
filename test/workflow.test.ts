@@ -1,0 +1,491 @@
+import { test, type TestContext } from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  realpathSync,
+  mkdtempDisposableSync,
+  writeFileSync,
+  readFileSync,
+  existsSync,
+  linkSync,
+  mkdirSync,
+  symlinkSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { resolve, join } from 'node:path'
+import { Board, type Runtime } from '../server/board.ts'
+import { defaults, ruleKeys } from '../src/types.ts'
+import { parseAssessment, issue } from '../server/assessment.ts'
+import { fake, complete, flush, job } from './fixture.ts'
+import { SignIn, emptyAccounts, authLink } from '../server/accounts.ts'
+import { pressure } from '../server/memory.ts'
+import { claudeArgs } from '../server/claude.ts'
+
+const clear = JSON.stringify({
+  summary: '근거 확인 완료',
+  sources: ['원문 첫 문단'],
+  basis: 'grounded',
+  findings: [],
+})
+function workspace(ctx: TestContext) {
+  const temp = mkdtempDisposableSync(join(tmpdir(), 'maestro-tests-'))
+  const cwd = realpathSync.native(temp.path)
+  assert.ok(cwd.startsWith(join(realpathSync.native(tmpdir()), 'maestro-tests-')))
+  ctx.after(() => temp.remove())
+  return cwd
+}
+async function fixture(ctx: TestContext, extra?: Partial<Runtime>) {
+  const cwd = workspace(ctx)
+  const { rpc, calls } = fake()
+  const board = new Board(
+    rpc,
+    { load: () => null, write: () => {} },
+    resolve('skills/maestro-orchestrator/SKILL.md'),
+    { codex: true, claude: true, inspect: async () => clear, ...extra }
+  )
+  await board.connect()
+  return { cwd, board, calls }
+}
+
+test('new tasks default to folder editing while saved and explicitly read-only tasks stay separate', async () => {
+  const { board, stored, sessions } = fake()
+  sessions.push({ id: 'import', name: 'from Codex', cwd: process.cwd(), createdAt: 2, updatedAt: 3 })
+  await board.connect()
+  const { access, ...input } = job
+  const first = board.enqueue(input)
+  await flush()
+  assert.equal(board.get(first).access, 'workspace-write')
+  board.setOptions({ ...job, id: first, effort: 'high' })
+  assert.equal(board.get(first).access, 'workspace-write')
+  assert.equal(board.get(first).preferred?.access, 'read-only')
+  board.setOptions({ ...job, id: 'import', effort: 'low' })
+  assert.equal(board.get('import').managed, false)
+  complete(board, first)
+  const restarted = fake(stored())
+  restarted.sessions.push(...sessions)
+  await restarted.board.connect()
+  const reopened = restarted.board.get(first)
+  assert.equal(reopened.preferred?.effort, 'high')
+  assert.equal(restarted.board.get('import').preferred?.effort, 'low')
+  restarted.board.enqueue({ ...input, id: first })
+  assert.equal(reopened.access, 'read-only')
+  assert.equal(restarted.board.get('import').managed, false)
+  await flush()
+})
+test('a reserved turn keeps its own model, effort and sandbox and starts only after the first report', async (ctx) => {
+  const { board, calls, cwd } = await fixture(ctx)
+  const id = board.enqueue({ ...job, cwd })
+  await flush()
+  const t = board.get(id)
+  const ref = t.requestId
+  const next = {
+    ...job,
+    id,
+    requestId: ref,
+    text: '실행 중 작성한 후속 요청',
+    model: 'gpt-6.2-astra',
+    effort: 'high',
+    access: 'workspace-write',
+    attachments: [{ name: 'ref.md', text: '참조 문서' }],
+  }
+  board.reserve(next)
+  assert.throws(() => board.reserve(next))
+  assert.equal(t.access, 'read-only')
+  assert.equal(t.effort, 'medium')
+  assert.equal(calls.filter((c) => c.method === 'turn/start').length, 1)
+  assert.equal(calls.filter((c) => c.method === 'turn/steer').length, 0)
+  complete(board, id, '원문 확인')
+  await flush()
+  assert.equal(t.reports?.length, 1)
+  assert.ok(existsSync(t.reports![0].path))
+  assert.equal(t.next, undefined)
+  assert.notEqual(t.requestId, ref)
+  assert.equal(t.status, 'running')
+  const resume = calls.findLast((c) => c.method === 'thread/resume')!.params
+  assert.equal(resume.sandbox, 'workspace-write')
+  const turn = calls.findLast((c) => c.method === 'turn/start')!.params
+  assert.equal(turn.model, next.model)
+  assert.equal(turn.effort, 'high')
+  assert.match(turn.input[0].text, /실행 중 작성한 후속 요청/)
+  assert.match(turn.input[0].text, /참조 문서/)
+  assert.throws(() => board.reserve(next))
+  await assert.rejects(board.steer(id, 'late delivery', ref))
+  complete(board, id, '둘째 결과')
+  await flush()
+  assert.equal(t.status, 'done')
+  assert.equal(t.reports?.length, 2)
+})
+test('a follow-up waits for Codex to release the previous subscription before resuming', async () => {
+  const { board, rpc, calls } = fake()
+  const base = rpc.call.bind(rpc)
+  let release!: () => void
+  const pending = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  rpc.call = async (method, p) => {
+    if (method === 'thread/unsubscribe') await pending
+    return base(method, p)
+  }
+  await board.connect()
+  const id = board.enqueue(job)
+  await flush()
+  board.reserve({
+    ...job,
+    id,
+    requestId: board.get(id).requestId,
+    text: '새 권한으로 이어가기',
+    access: 'workspace-write',
+  })
+  complete(board, id)
+  await flush()
+  assert.equal(board.get(id).status, 'review')
+  board.review(id, true)
+  await flush()
+  assert.equal(calls.filter((c) => c.method === 'thread/resume').length, 0)
+  release()
+  await flush()
+  assert.equal(calls.filter((c) => c.method === 'thread/resume').length, 1)
+  assert.equal(calls.filter((c) => c.method === 'turn/start').length, 2)
+})
+test('manual review blocks follow-up and cancellation is tied to that particular reservation', async (ctx) => {
+  const { board, cwd, calls } = await fixture(ctx)
+  board.configure({ ...defaults, review: 'always' })
+  const id = board.enqueue({ ...job, cwd })
+  await flush()
+  const task = board.get(id)
+  const next = { ...job, id, requestId: task.requestId, text: '후속 지시', effort: 'low' }
+  board.reserve(next)
+  const key = task.next!.key
+  board.unreserve({ id, key })
+  board.reserve(next)
+  assert.throws(() => board.unreserve({ id, key }))
+  complete(board, id, '검토할 내용')
+  await flush()
+  assert.equal(task.status, 'review')
+  assert.ok(task.next)
+  assert.equal(calls.filter((c) => c.method === 'turn/start').length, 1)
+  await board.review(id, true)
+  await flush()
+  assert.equal(task.status, 'running')
+  assert.equal(calls.filter((c) => c.method === 'turn/start').length, 2)
+  assert.equal(task.next, undefined)
+})
+test('interrupted work or a service restart leaves the follow-up parked for the user', async () => {
+  const { board, calls, stored } = fake()
+  await board.connect()
+  const id = board.enqueue(job)
+  await flush()
+  board.reserve({ ...job, id, requestId: board.get(id).requestId })
+  const restart = fake(stored())
+  await restart.board.connect()
+  assert.equal(restart.board.get(id).next?.paused, true)
+  assert.equal(restart.calls.filter((c) => c.method === 'turn/start').length, 0)
+  complete(board, id, '', 'interrupted')
+  assert.equal(board.get(id).next?.paused, true)
+  assert.equal(calls.filter((c) => c.method === 'turn/start').length, 1)
+})
+
+test('four requested risks and recommended risks obey the configured checks; bad decisions fail closed', () => {
+  for (const code of ruleKeys) {
+    const raw = JSON.stringify({
+      ...JSON.parse(clear),
+      findings: [issue(code, '자료 확인', '무엇을 선택할까요?', ['A', 'B'])],
+    })
+    const [result] = parseAssessment(raw, defaults, 'after').findings
+    assert.equal(result.code, code)
+    if (code === 'alternatives') assert.ok(result.options.includes('모든 방향 검토'))
+    assert.equal(
+      parseAssessment(raw, { ...defaults, checks: ruleKeys.filter((k) => k !== code) }, 'after').findings
+        .length,
+      0
+    )
+  }
+  for (const basis of ['generated', 'uncertain', 'grounded']) {
+    const result = parseAssessment(
+      JSON.stringify({ ...JSON.parse(clear), basis, sources: [] }),
+      defaults,
+      'after'
+    )
+    assert.equal(result.findings[0]?.code, 'ungrounded')
+  }
+  assert.throws(() => parseAssessment('{}', defaults, 'after'))
+  assert.throws(() => parseAssessment('완료', defaults, 'before'))
+})
+test('read-only task writes a unique dated report before releasing the dependent task', async (ctx) => {
+  const { board, cwd } = await fixture(ctx)
+  const id = board.enqueue({ ...job, cwd, title: '주간:보고 / 내용?' })
+  const next = board.enqueue({ ...job, cwd, after: id })
+  await flush()
+  complete(board, id, '원문 확인')
+  assert.equal(board.get(next).status, 'waiting')
+  await flush()
+  const task = board.get(id)
+  assert.equal(task.status, 'done')
+  const r = task.reports![0]
+  assert.match(r.folder, /^\d{4}-\d\d-\d\d_\d{6}_주간_보고_내용_/)
+  assert.ok(r.path.startsWith(join(cwd, 'Maestro')))
+  assert.match(readFileSync(r.path, 'utf8'), /원문 확인/)
+  assert.match((board.report(id, r.folder) as { text: string }).text, /원문 첫 문단/)
+  assert.equal(board.get(next).status, 'running')
+  complete(board, next)
+  await flush()
+  assert.notEqual(board.get(next).reports![0].path, r.path)
+})
+test('conflicting reference files stop before the first write, approval cannot skip execution', async (ctx) => {
+  let sequence = 0
+  const { board, calls, cwd } = await fixture(ctx, {
+    inspect: async (_, __, prompt) => {
+      assert.match(prompt, /원본\.csv/)
+      if (sequence++ === 0)
+        return JSON.stringify({
+          ...JSON.parse(clear),
+          findings: [issue('conflict', '연도 충돌', '어느 자료가 기준입니까?', ['신규 파일', '원본'])],
+        })
+      return clear
+    },
+  })
+  const id = board.enqueue({
+    ...job,
+    cwd,
+    access: 'workspace-write',
+    attachments: [{ name: '원본.csv', text: '연도,2023' }],
+  })
+  await flush()
+  assert.equal(board.get(id).status, 'review')
+  assert.equal(board.get(id).work?.stage, 'before')
+  assert.throws(() => board.review(id, true))
+  assert.ok(!existsSync(join(cwd, 'Maestro')))
+  assert.equal(calls.filter((x) => x.method === 'turn/start').length, 0)
+  board.enqueue({ ...job, cwd, id, text: '원본을 기준으로', access: 'workspace-write' })
+  await flush()
+  const input = calls.find((x) => x.method === 'turn/start')!.params.input[0].text
+  assert.match(input, /상태 확인/)
+  assert.match(input, /원본을 기준으로/)
+  complete(board, id)
+  await flush()
+  assert.equal(board.get(id).status, 'done')
+})
+test('only selected, unchanged scratch files can be deleted and approval token is single-use', async (ctx) => {
+  const { board, cwd } = await fixture(ctx)
+  const id = board.enqueue({ ...job, cwd, access: 'workspace-write' })
+  await flush()
+  const folder = board.get(id).work!.folder
+  const work = join(cwd, 'Maestro', folder, 'work')
+  const keep = join(cwd, '원본.txt')
+  writeFileSync(keep, '절대 유지')
+  for (const file of ['tmp.txt', 'keep.csv', 'edited.log']) writeFileSync(join(work, file), file)
+  linkSync(keep, join(work, 'link.txt'))
+  mkdirSync(join(work, 'nested'))
+  writeFileSync(join(work, 'nested', 'note.txt'), 'keep')
+  complete(board, id)
+  await flush()
+  assert.equal(board.get(id).status, 'done')
+  writeFileSync(join(work, 'edited.log'), 'edited')
+  writeFileSync(join(work, 'added.log'), 'new')
+  const preview = board.report(id, folder, true)
+  assert.ok(preview.files)
+  assert.deepEqual(preview.files.map((f) => f.name).sort(), ['keep.csv', 'nested/note.txt', 'tmp.txt'])
+  const args = {
+    id,
+    folder,
+    token: preview.token,
+    files: [preview.files.find((x) => x.name === 'tmp.txt')!.id],
+  }
+  assert.throws(() => board.cleanup(args))
+  assert.throws(() => board.cleanup({ ...args, confirm: true, files: ['../../원본.txt'] }))
+  board.cleanup({ ...args, confirm: true })
+  assert.throws(() => board.cleanup({ ...args, confirm: true }))
+  assert.ok(!existsSync(join(work, 'tmp.txt')))
+  assert.ok(existsSync(join(work, 'keep.csv')))
+  assert.ok(existsSync(board.get(id).reports![0].path))
+  assert.equal(readFileSync(keep, 'utf8'), '절대 유지')
+  const second = board.report(id, folder, true)
+  assert.ok(second.files)
+  writeFileSync(join(work, 'keep.csv'), 'changed after preview')
+  assert.throws(() =>
+    board.cleanup({ id, folder, confirm: true, token: second.token, files: second.files.map((x) => x.id) })
+  )
+  assert.ok(existsSync(join(work, 'nested', 'note.txt')))
+})
+test('a redirected output directory cannot escape the project', async (ctx) => {
+  const { board, cwd } = await fixture(ctx)
+  const other = workspace(ctx)
+  symlinkSync(other, join(cwd, 'Maestro'), 'junction')
+  const id = board.enqueue({ ...job, cwd })
+  await flush()
+  complete(board, id)
+  await flush()
+  assert.equal(board.get(id).status, 'review')
+  assert.equal(board.get(id).findings?.[0].code, 'save')
+  assert.ok(!existsSync(join(other, board.get(id).work!.folder)))
+})
+test('Claude and Codex can work on the same job, remain separate on handoff and preserve reviewer selection', async (ctx) => {
+  const agents: string[] = []
+  const { board, cwd, calls } = await fixture(ctx, {
+    claudeRun: async (cwd, choice, text, signal, opts) => {
+      assert.equal(opts?.access, 'read-only')
+      assert.ok(!signal.aborted)
+      return '분석한 문서 요약'
+    },
+    inspect: async (choice, cwd, prompt) => {
+      agents.push(choice.agent)
+      assert.match(prompt, /분석한 문서 요약/)
+      return clear
+    },
+  })
+  const id = board.enqueue({
+    ...job,
+    cwd,
+    agent: 'claude',
+    model: 'sonnet',
+    reviewer: { agent: 'codex', model: 'gpt-test', effort: 'high' },
+  })
+  await flush()
+  assert.deepEqual(agents, ['codex'])
+  assert.equal(board.get(id).status, 'done')
+  assert.equal((await board.history(id)).data.at(-1)?.text, '분석한 문서 요약')
+  const next = await board.handoff({ ...job, id, text: '이어가기' })
+  await flush()
+  assert.notEqual(id, next)
+  assert.match(calls.find((c) => c.method === 'turn/start')!.params.input[0].text, /분석한 문서 요약/)
+  assert.equal(board.get(next).agent, 'codex')
+  const args = claudeArgs({ agent: 'claude', model: 'opus', effort: 'high' }, 'read-only', 'instructions', {
+    id: 'test',
+    resume: true,
+  })
+  assert.ok(args.includes('--resume'))
+  assert.ok(!args.join(' ').match(/bypass|Bash|Write|Edit/))
+})
+test('review failure and missing evidence never advance dependencies until verified', async (ctx) => {
+  const { board, cwd } = await fixture(ctx, {
+    inspect: async () => {
+      throw new Error('검토 실패')
+    },
+  })
+  const id = board.enqueue({ ...job, cwd })
+  const next = board.enqueue({ ...job, cwd, after: id })
+  await flush()
+  complete(board, id)
+  await flush()
+  assert.equal(board.get(id).status, 'review')
+  assert.equal(board.get(next).status, 'waiting')
+  board.review(id, true)
+  assert.equal(board.get(next).status, 'running')
+  assert.ok(existsSync(board.get(id).reports![0].path))
+  await flush()
+})
+test('pressure pauses new work without interrupting running tasks and recovers below the low watermark', async (ctx) => {
+  const { board, cwd, calls } = await fixture(ctx)
+  assert.ok(pressure(89, 88, false))
+  assert.ok(pressure(86, 88, true))
+  assert.ok(!pressure(84, 88, true))
+  const current = board.enqueue({ ...job, cwd })
+  await flush()
+  board.pressureChanged(true)
+  board.trim()
+  const next = board.enqueue({ ...job, cwd: workspace(ctx) })
+  assert.equal(board.get(current).status, 'running')
+  assert.equal(board.get(next).status, 'waiting')
+  assert.equal(calls.filter((c) => c.method === 'turn/interrupt').length, 0)
+  board.pressureChanged(false)
+  assert.equal(board.get(next).status, 'running')
+  await flush()
+})
+test('official login links only, account changes blocked while busy and logout requires explicit confirmation', async () => {
+  assert.throws(() => authLink('codex', 'https://openai.com.example.org/'))
+  assert.throws(() => authLink('claude', 'http://claude.ai/authorize'))
+  const accounts = emptyAccounts()
+  accounts.codex.installed = true
+  const { rpc, calls } = fake()
+  const orig = rpc.call.bind(rpc)
+  rpc.call = async (m, p) =>
+    m === 'account/login/start'
+      ? { loginId: 'abc', authUrl: 'https://auth.openai.com/authorize' }
+      : orig(m, p)
+  let refreshed = 0
+  const auth = new SignIn(
+    () => {},
+    async () => {
+      refreshed++
+    }
+  )
+  const login = { agent: 'codex', action: 'login' }
+  await assert.rejects(auth.command(login, accounts, true, rpc))
+  await auth.command(login, accounts, false, rpc)
+  assert.equal(auth.state?.url, 'https://auth.openai.com/authorize')
+  auth.event('account/login/completed', { loginId: 'other', success: true })
+  assert.equal(refreshed, 0)
+  auth.event('account/login/completed', { loginId: 'abc', success: true })
+  assert.equal(refreshed, 1)
+  await assert.rejects(auth.command({ ...login, action: 'logout' }, accounts, false, rpc))
+  await auth.command({ ...login, action: 'logout', confirm: true }, accounts, false, rpc)
+  assert.equal(calls.at(-1)?.method, 'account/logout')
+  await assert.rejects(auth.command({ action: 'refresh' }, accounts, true, rpc))
+  await auth.command({ action: 'refresh' }, accounts, false, rpc)
+  assert.equal(refreshed, 3)
+  await auth.command(login, accounts, false, rpc)
+  await auth.command({ ...login, action: 'cancel' }, accounts, false, rpc)
+  assert.equal(calls.at(-1)?.method, 'account/login/cancel')
+  assert.equal(auth.state, undefined)
+  auth.event('account/login/completed', { loginId: 'abc', success: true })
+  assert.equal(refreshed, 3)
+})
+test('a direct Codex turn finishing in the same timestamp is noticed and its report is opt-in', async (ctx) => {
+  const cwd = workspace(ctx)
+  const { rpc, sessions } = fake()
+  const now = Math.floor(Date.now() / 1000)
+  sessions.push({ id: 'external', name: '직접 진행', cwd, updatedAt: now, createdAt: now - 50 })
+  let status = 'inProgress'
+  const call = rpc.call.bind(rpc)
+  rpc.call = async (m, p) => (m === 'thread/turns/list' ? { data: [{ id: 'turn0', status }] } : call(m, p))
+  const board = new Board(rpc, { load: () => null, write: () => {} }, 'test', {
+    codex: true,
+    claude: false,
+    inspect: async () => {
+      throw new Error('should not be called')
+    },
+  })
+  await board.connect()
+  const task = board.get('external')
+  assert.equal(task.status, 'history')
+  status = 'completed'
+  await board.sync()
+  assert.equal(task.status, 'done')
+  assert.ok(!existsSync(join(cwd, 'Maestro')))
+  await board.review(task.id, true)
+  const file = task.reports![0].path
+  assert.match(readFileSync(file, 'utf8'), /이번 주 일정을 검토/)
+  await board.review(task.id, true)
+  assert.equal(task.reports!.length, 1)
+})
+test('a question from an agent cannot be marked as a completed deliverable', async (ctx) => {
+  const { board, cwd } = await fixture(ctx)
+  const id = board.enqueue({ ...job, cwd })
+  await flush()
+  complete(board, id, '목적이 내부 공유인가요?\n[[MAESTRO:INPUT]]')
+  await flush()
+  assert.equal(board.get(id).status, 'review')
+  assert.throws(() => board.review(id, true))
+  assert.ok(!existsSync(join(cwd, 'Maestro')))
+  await board.cancel(id)
+  assert.equal(board.get(id).status, 'stopped')
+})
+test('failed first Claude request starts fresh on retry and does not resume an invalid session', async (ctx) => {
+  const ids: string[] = []
+  const { board, cwd } = await fixture(ctx, {
+    claudeRun: async (_, __, ___, ____, opts) => {
+      assert.equal(opts?.resume, false)
+      ids.push(opts!.id)
+      if (ids.length === 1) throw new Error('session not started')
+      return '원문 인용'
+    },
+  })
+  const args = { ...job, cwd, agent: 'claude', model: 'sonnet' }
+  const id = board.enqueue(args)
+  await flush()
+  assert.equal(board.get(id).status, 'stopped')
+  board.enqueue({ ...args, id })
+  await flush()
+  assert.equal(board.get(id).status, 'done')
+  assert.equal(ids.length, 2)
+  assert.notEqual(ids[0], ids[1])
+})

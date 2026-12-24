@@ -1,0 +1,42 @@
+{
+  "name": "maestro-orchestrator",
+  "description": "Local dashboard for Codex and Claude Code tasks, reviews and reports",
+  "license": "SEE LICENSE IN LICENSE",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/moses-song/Maestro.git"
+  },
+  "private": true,
+  "type": "module",
+  "version": "0.1.0",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "setup": "node scripts/setup.mjs",
+    "build": "tsc --noEmit && vite build",
+    "prestart": "npm run setup",
+    "start": "node server/index.ts",
+    "predemo": "npm run setup",
+    "demo": "node test/preview.ts",
+    "test": "node --test test/*.test.ts",
+    "check:codex": "node scripts/check-codex.ts"
+  },
+  "dependencies": {
+    "lucide-react": "^0.562.0",
+    "mdast-util-from-markdown": "^2.1.0",
+    "pretendard": "^1.3.9",
+    "react": "^19.2.3",
+    "react-dom": "^19.2.3",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.0",
+    "@types/react": "^19.2.7",
+    "@types/react-dom": "^19.2.3",
+    "prettier": "^3.10.3",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.0"
+  }
+}

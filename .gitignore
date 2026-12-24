@@ -1,0 +1,17 @@
+/Maestro/
+node_modules/
+dist/
+.local/
+*.log
+.env*
+*.tsbuildinfo
+.DS_Store
+Thumbs.db
+Desktop.ini
+.codex/
+.claude/
+*.pem
+*.key
+*.pfx
+*.p12
+*.zip

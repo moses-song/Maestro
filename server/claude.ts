@@ -1,0 +1,187 @@
+import { spawn, execFile } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { homedir } from 'node:os'
+import { createInterface } from 'node:readline'
+import type { Choice, Model, Account, Access } from '../src/types.ts'
+import type { Payload } from './codex.ts'
+
+const native = join(homedir(), '.local', 'bin', process.platform === 'win32' ? 'claude.exe' : 'claude')
+const cli = process.env.CLAUDE_BIN || (existsSync(native) ? native : 'claude')
+export const claudeModels: Model[] = ['sonnet', 'opus', 'haiku'].map((id) => ({
+  agent: 'claude',
+  id,
+  name: 'Claude ' + id[0].toUpperCase() + id.slice(1),
+  primary: id === 'sonnet',
+  efforts: id === 'haiku' ? [] : ['low', 'medium', 'high'],
+  effort: id === 'haiku' ? '' : 'medium',
+}))
+export function claudeAccount() {
+  return new Promise<Account>((resolve) => {
+    execFile(
+      cli,
+      ['auth', 'status', '--json'],
+      { windowsHide: true, timeout: 12000, maxBuffer: 32000 },
+      (err, stdout) => {
+        try {
+          const data = JSON.parse(stdout)
+          resolve({
+            installed: true,
+            signedIn: data.loggedIn === true,
+            label: data.email || (data.loggedIn ? 'Claude Code' : '로그인 필요'),
+            description: data.loggedIn ? data.authMethod : undefined,
+          })
+        } catch {
+          resolve({
+            installed: err?.code !== 'ENOENT',
+            signedIn: false,
+            label: err?.code === 'ENOENT' ? '설치 필요' : '로그인 확인 실패',
+          })
+        }
+      }
+    )
+  })
+}
+export function claudeLogout() {
+  return new Promise<void>((resolve, reject) =>
+    execFile(cli, ['auth', 'logout'], { windowsHide: true, timeout: 15000 }, (err) =>
+      err ? reject(new Error('Claude 로그아웃 실패')) : resolve()
+    )
+  )
+}
+export function claudeLogin(onUrl: (url: string) => void, done: (ok: boolean) => void) {
+  const child = spawn(cli, ['auth', 'login', '--claudeai'], {
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  let buf = ''
+  function scan(data: Buffer) {
+    buf = (buf + data.toString()).slice(-24000)
+    const link = buf.match(
+      /https:\/\/(?:[a-z]+\.)?(?:anthropic\.com|claude\.ai|claude\.com)\/[^\s\x1b]+(?=\s|\x1b)/i
+    )?.[0]
+    if (link) onUrl(link)
+  }
+  child.stdout.on('data', scan)
+  child.stderr.on('data', scan)
+  child.on('error', () => done(false))
+  child.on('close', (code) => done(code === 0))
+  return () => child.kill()
+}
+export function claudeArgs(
+  choice: Choice,
+  access: Access,
+  instructions: string,
+  session?: { id: string; resume: boolean }
+) {
+  const args = [
+    '-p',
+    '--output-format',
+    'stream-json',
+    '--verbose',
+    '--model',
+    choice.model,
+    '--permission-mode',
+    'dontAsk',
+    '--strict-mcp-config',
+    '--setting-sources',
+    'user',
+    '--append-system-prompt',
+    instructions,
+  ]
+  if (choice.effort) args.push('--effort', choice.effort)
+  if (session) {
+    args.push(session.resume ? '--resume' : '--session-id', session.id)
+    const writes = access === 'workspace-write'
+    args.push(
+      '--tools',
+      writes ? 'Read,Glob,Grep,Edit,Write' : 'Read,Glob,Grep',
+      '--allowedTools',
+      'Read',
+      'Glob',
+      'Grep'
+    )
+    if (writes) args.push('Edit(./**)', 'Write(./**)')
+  } else args.push('--no-session-persistence', '--tools', '')
+  return args
+}
+export function runClaude(
+  cwd: string,
+  choice: Choice,
+  prompt: string,
+  signal: AbortSignal,
+  opts?: { id: string; resume: boolean; access: Access; instructions: string; event: (item: Payload) => void }
+) {
+  signal.throwIfAborted()
+  const args = claudeArgs(
+    choice,
+    opts?.access || 'read-only',
+    opts?.instructions || 'Return only the requested JSON. No tool use.',
+    opts
+  )
+  return new Promise<string>((resolve, reject) => {
+    const child = spawn(cli, args, { cwd, windowsHide: true, signal, stdio: ['pipe', 'pipe', 'pipe'] })
+    const timer = opts ? undefined : setTimeout(() => child.kill(), 150000)
+    const changes = new Map<string, string>()
+    let answer = '',
+      denied = false,
+      success = false,
+      seq = 0
+    child.on('error', (e) => {
+      clearTimeout(timer)
+      reject(e)
+    })
+    child.stderr.resume()
+    child.stdin.on('error', () => {})
+    createInterface({ input: child.stdout, crlfDelay: Infinity }).on('line', (line) => {
+      let data
+      try {
+        data = JSON.parse(line)
+      } catch {
+        return
+      }
+      if (data.type === 'assistant' && opts)
+        for (const block of data.message?.content || []) {
+          if (block.type === 'text')
+            opts.event({ type: 'agentMessage', id: 'partial' + seq++, phase: 'commentary', text: block.text })
+          if (block.type === 'tool_use') {
+            if (['Write', 'Edit'].includes(block.name) && typeof block.input?.file_path === 'string')
+              changes.set(block.id, block.input.file_path)
+            opts.event({
+              type: 'commandExecution',
+              id: block.id,
+              command: [block.name, block.input?.file_path || block.input?.path].filter(Boolean).join(' · '),
+              status: '요청됨',
+            })
+          }
+        }
+      if (data.type === 'user' && opts && Array.isArray(data.message?.content)) {
+        for (const result of data.message.content) {
+          if (result.type !== 'tool_result') continue
+          const path = changes.get(result.tool_use_id)
+          changes.delete(result.tool_use_id)
+          if (path && !result.is_error)
+            opts.event({
+              type: 'fileChange',
+              id: 'edit-' + result.tool_use_id,
+              changes: [
+                { path, diff: 'Claude Code에서 파일을 수정했습니다. 파일명을 눌러 현재 내용을 확인하세요.' },
+              ],
+            })
+        }
+      }
+      if (data.type === 'result') {
+        success = !data.is_error && data.subtype === 'success'
+        answer = String(data.result || '')
+        denied = !!data.permission_denials?.length
+      }
+    })
+    child.on('close', (code) => {
+      clearTimeout(timer)
+      if (code !== 0 || !success || !answer.trim())
+        return reject(new Error('Claude Code 실행 실패 · 로그인, 모델 및 사용 한도를 확인하세요.'))
+      resolve(denied ? answer + '\n\n도구 실행 권한이 거절되었습니다.\n[[MAESTRO:BLOCKED]]' : answer)
+    })
+    child.stdin.end(prompt)
+  })
+}

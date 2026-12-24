@@ -1,0 +1,4 @@
+interface:
+  display_name: "Maestro 업무 조율"
+  short_description: "병렬 업무를 나누고 선행 조건과 검토할 결과를 정리합니다"
+  default_prompt: "$maestro-orchestrator 로 프로젝트별 업무의 실행 순서와 검토 기준을 정리해 줘."
