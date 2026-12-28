@@ -548,8 +548,21 @@ progress::-webkit-progress-value {
 }
 .findings {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   font-size: 13px;
+}
+.review-record ul {
+  max-height: min(33dvh, 320px);
+  overflow: auto;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.review-record li {
+  border-top: 1px solid var(--line);
+  padding: 6px 0;
+  line-height: 1.55;
 }
 .finding {
   padding: 15px;

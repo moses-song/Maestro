@@ -382,6 +382,174 @@ test('only selected, unchanged scratch files can be deleted and approval token i
   )
   assert.ok(existsSync(join(work, 'nested', 'note.txt')))
 })
+test('the reviewer receives actual current-turn change metadata, approval decisions and previous evidence as separate data', async (ctx) => {
+  const prompts: string[] = []
+  const { board, cwd } = await fixture(ctx, {
+    inspect: async (_, __, prompt) => {
+      prompts.push(prompt)
+      return clear
+    },
+  })
+  const taskInput = {
+    ...job,
+    cwd,
+    access: 'workspace-write',
+    reviewer: { agent: 'claude', model: 'sonnet', effort: 'high' },
+  }
+  const id = board.enqueue(taskInput)
+  await flush()
+  const t = board.get(id)
+  const base = { threadId: t.threadId, turnId: t.lastTurn, cwd }
+  const event = (item: object) => board.event('item/completed', { ...base, item })
+  for (const file of ['수정본.txt', 'added.md', 'final.csv', 'shell.ts'])
+    writeFileSync(join(cwd, file), 'PRIVATE_FILE_CONTENT')
+  event({
+    id: 'change',
+    type: 'fileChange',
+    status: 'completed',
+    changes: [
+      {
+        kind: { type: 'update', move_path: '수정본.txt' },
+        path: join(cwd, '원본.txt'),
+        diff: '-old\n+PRIVATE_DIFF',
+      },
+      { kind: { type: 'delete' }, path: join(cwd, 'old.csv'), diff: '-PRIVATE_DIFF' },
+      { kind: { type: 'add' }, path: 'added.md', diff: '+PRIVATE_DIFF' },
+      { kind: { type: 'add' }, path: '.env', diff: '+SECRET' },
+    ],
+  })
+  board.event('turn/diff/updated', {
+    ...base,
+    diff: 'diff --git a/shell.ts b/shell.ts\n--- a/shell.ts\n+++ b/shell.ts\n@@ -1 +1 @@\n-before\n+PRIVATE_DIFF',
+  })
+  board.request(77, 'item/commandExecution/requestApproval', {
+    ...base,
+    itemId: 'cmd',
+    command: 'git push origin main',
+    reason: 'PRIVATE_REASON',
+  })
+  board.resolve({ id, request: board.live(id).approvals[0].id, decision: 'accept' })
+  event({
+    id: 'cmd',
+    type: 'commandExecution',
+    command: 'git push origin main',
+    status: 'completed',
+    exitCode: 0,
+    aggregatedOutput: 'PRIVATE_STDOUT',
+  })
+  const streaming = { id: 'stream', type: 'commandExecution', command: 'npm test' }
+  board.event('item/started', { ...base, item: streaming })
+  board.event('item/commandExecution/outputDelta', { ...base, itemId: 'stream', delta: 'ℹ pa' })
+  board.event('item/commandExecution/outputDelta', {
+    ...base,
+    itemId: 'stream',
+    delta: 'ss 19\nPRIVATE_STREAM',
+  })
+  event({ ...streaming, status: 'completed', exitCode: 0 })
+  for (let i = 0; i < 130; i++)
+    event({
+      id: 'other' + i,
+      type: 'commandExecution',
+      command: 'echo PRIVATE_ARG',
+      aggregatedOutput: 'PRIVATE_STDOUT',
+      status: 'completed',
+      exitCode: 0,
+    })
+  complete(board, id, '[표](<final.csv>)')
+  await flush()
+  assert.equal(t.status, 'done')
+  const current = JSON.parse(prompts[1].split('\n').at(-1)!)
+  assert.deepEqual(
+    current.activity.changes.map((c: { kind: string; path: string; file: string }) => [
+      c.kind,
+      c.path,
+      c.file,
+    ]),
+    [
+      ['move', '수정본.txt', 'present'],
+      ['delete', 'old.csv', 'absent'],
+      ['add', 'added.md', 'present'],
+      ['diff', 'shell.ts', 'present'],
+      ['linked', 'final.csv', 'present'],
+    ]
+  )
+  assert.equal(current.activity.changes[0].from, '원본.txt')
+  assert.deepEqual(current.activity.approvals, [{ kind: 'command', result: 'accepted', command: 'git push' }])
+  assert.equal(current.activity.checks[0].command, 'git push')
+  assert.deepEqual(current.activity.checks[1].counts, ['pass 19'])
+  assert.doesNotMatch(prompts[1], /PRIVATE_|SECRET|\.env/)
+  assert.equal(prompts[1].includes(JSON.stringify(cwd).slice(1, -1)), false)
+  const report = readFileSync(t.reports![0].path, 'utf8')
+  assert.match(report, /## 검토 근거/)
+  assert.match(report, /원본.txt → 수정본.txt/)
+  assert.doesNotMatch(report, /PRIVATE_|SECRET/)
+  board.enqueue({ ...job, id, cwd, text: '이전 표의 출처를 설명해 줘' })
+  await flush()
+  complete(board, id, '이전 결과 설명')
+  await flush()
+  const follow = JSON.parse(prompts[2].split('\n').at(-1)!)
+  assert.equal(follow.previousEvidence.changes.length, 5)
+  assert.equal(follow.previousEvidence.checks[0].command, 'git push')
+  assert.deepEqual(follow.activity.approvals, [])
+  assert.deepEqual(follow.activity.changes, [])
+  assert.equal(board.snapshot().tasks.find((t) => t.id === id)?.work?.previousEvidence, undefined)
+  const separate = board.enqueue({ ...job, cwd })
+  await flush()
+  complete(board, separate)
+  await flush()
+  assert.equal(JSON.parse(prompts[3].split('\n').at(-1)!).previousEvidence, undefined)
+})
+test('release proof cannot be downgraded by the reviewer or borrowed from a previous turn', async (ctx) => {
+  let i = 0
+  const { board, cwd } = await fixture(ctx, {
+    inspect: async () => {
+      const before = i++ % 2 === 0
+      return JSON.stringify({
+        ...JSON.parse(clear),
+        verification: [
+          {
+            criterion: '정식 게시 확인',
+            state: before ? 'planned' : 'passed',
+            evidence: before ? '' : '게시 확인',
+            proof: before ? 'release' : 'general',
+            target: before ? 'v1.0.0' : '',
+          },
+        ],
+      })
+    },
+  })
+  const input = { ...job, cwd, text: '요청 버전의 게시 상태 확인', access: 'workspace-write' }
+  const id = board.enqueue(input)
+  await flush()
+  const t = board.get(id)
+  board.event('item/completed', {
+    threadId: t.threadId,
+    turnId: t.lastTurn,
+    item: {
+      type: 'commandExecution',
+      id: 'release',
+      command: 'gh release view v1.0.0 --json tagName,isDraft,isPrerelease,publishedAt',
+      exitCode: 0,
+      status: 'completed',
+      aggregatedOutput: JSON.stringify({
+        tagName: 'v1.0.0',
+        isDraft: false,
+        isPrerelease: false,
+        publishedAt: '2025-01-01T00:00:00Z',
+      }),
+    },
+  })
+  complete(board, id, '게시 확인')
+  await flush()
+  assert.equal(t.status, 'done')
+  board.enqueue({ ...input, id })
+  await flush()
+  complete(board, id, '게시 확인')
+  await flush()
+  assert.equal(board.get(id).status, 'review')
+  assert.equal(board.get(id).findings?.[0].code, 'unverified')
+})
+
 test('a redirected output directory cannot escape the project', async (ctx) => {
   const { board, cwd } = await fixture(ctx)
   const other = workspace(ctx)

@@ -3,6 +3,7 @@ import { mkdirSync, existsSync, writeFileSync, readFileSync, realpathSync, lstat
 import { join } from 'node:path'
 import { capture, runPath, selectedCleanup } from '../skills/maestro-cleanup/scripts/cleanup.ts'
 import { check } from './policy.ts'
+import { evidenceLines } from '../src/review-evidence.ts'
 import {
   agentNames,
   verificationLabels,
@@ -55,6 +56,7 @@ export function writeReport(t: Task) {
   const folder = runPath(t.cwd, w.folder, true)
   freezeScratch(t)
   const file = join(folder, '결과요약.md')
+  const evidence = w.reviewEvidence ? evidenceLines(w.reviewEvidence) : []
   const summary =
     w.summary?.trim() ||
     w.answer
@@ -92,6 +94,7 @@ export function writeReport(t: Task) {
           ),
         ]
       : []),
+    ...(evidence.length ? ['', '## 검토 근거', '', ...evidence.map((line) => '    ' + line)] : []),
     ...(w.sources?.length ? ['', '## 근거', '', ...w.sources.map((s) => '- ' + s)] : []),
     ...(t.findings?.length
       ? [

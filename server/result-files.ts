@@ -27,7 +27,7 @@ function isLocal(path: string) {
     ? /^[A-Za-z]:[\\/]/.test(path)
     : path.startsWith('/') && !path.startsWith('//')
 }
-function projectPath(cwd: string, raw: string) {
+export function projectPath(cwd: string, raw: string) {
   if (!raw || raw.length > 2048 || !isLocal(cwd) || /^[\\/]{2}/.test(raw) || /[\x00-\x1f"<>|?*]/.test(raw))
     return
   const value = raw.replaceAll('\\', '/')
@@ -45,7 +45,7 @@ function projectPath(cwd: string, raw: string) {
   return parts.join('/')
 }
 
-function answerRefs(text: string) {
+export function answerRefs(text: string) {
   const sources = new Set<string>()
   function add(raw: string, inline = false) {
     const ref = localReference(raw, !inline)
@@ -98,6 +98,21 @@ function locate(cwd: string, path?: string): Target {
   } catch (error) {
     if (error instanceof Error && !('code' in error)) throw error
     throw new Error('파일을 찾을 수 없습니다. 이동·삭제 여부와 접근 권한을 확인하세요.')
+  }
+}
+
+// Check metadata only. A broken link, a permissions error and a missing
+// path must not all count as evidence that a deletion succeeded.
+export function projectFileState(cwd: string, path: string): 'present' | 'absent' | 'unknown' {
+  try {
+    if (projectPath(cwd, path) !== path) return 'unknown'
+    const parent = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : undefined
+    if (!locate(cwd, parent).directory) return 'unknown'
+    const stat = lstatSync(join(cwd, path), { throwIfNoEntry: false })
+    if (!stat) return 'absent'
+    return stat.isFile() && stat.nlink === 1 && !locate(cwd, path).directory ? 'present' : 'unknown'
+  } catch {
+    return 'unknown'
   }
 }
 

@@ -34,7 +34,7 @@ import type { Store } from './store.ts'
 
 import { agentNames, defaults, rules, type Assessment, type Choice, type Finding } from '../src/types.ts'
 import { assessmentPrompt, issue, parseAssessment, workerInstructions } from './assessment.ts'
-import { RunEvidence } from './verification.ts'
+import { RunEvidence, commandLabel } from './verification.ts'
 import { runClaude, claudeModels } from './claude.ts'
 import {
   newWork,
@@ -64,7 +64,7 @@ type Run = {
   tools: boolean
   cancelling: boolean
   messages: Map<string, Message>
-  requests: Map<string, { id: RpcId; approval: Approval; decision?: Decision }>
+  requests: Map<string, { id: RpcId; approval: Approval; decision?: Decision; command?: string }>
   items: Map<string, Payload>
   seenRequests: Set<RpcId>
   lookups: Set<RpcId>
@@ -188,6 +188,7 @@ export class Board {
     return {
       approvalPolicyAvailable: true,
       reviewEvidenceAvailable: true,
+      reviewTransferAvailable: true,
       connected: this.connected,
       connecting: false,
       error: this.error,
@@ -196,7 +197,14 @@ export class Board {
       tasks: tasks.map(({ messages, work, reports, ...t }) => ({
         ...t,
         work: work
-          ? { ...work, prompt: '', answer: undefined, context: undefined, files: undefined }
+          ? {
+              ...work,
+              prompt: '',
+              answer: undefined,
+              context: undefined,
+              previousEvidence: undefined,
+              files: undefined,
+            }
           : undefined,
         reports: reports?.map((r) => ({ ...r, files: [], count: r.files.length })),
       })),
@@ -575,10 +583,14 @@ export class Board {
       const previous = t.work
       t.work = newWork(t, job, reservedAt || now)
       if (previous?.stage === 'after' && previous.answer && old) {
+        t.work.previousEvidence = previous.reviewEvidence
         t.work.context = JSON.stringify({
           previousRequest: previous.prompt.slice(0, 3000),
           previousResult: previous.answer.slice(-4000),
         })
+      } else if (previous?.stage === 'before' && old) {
+        t.work.previousEvidence = previous.previousEvidence
+        t.work.context = previous.context
       }
     }
     this.remember(t)
@@ -743,7 +755,7 @@ export class Board {
       }
       const run: Run = {
         control: new AbortController(),
-        activity: new RunEvidence(),
+        activity: new RunEvidence(task.cwd),
         denied: false,
         input:
           task.queued.text +
@@ -798,11 +810,17 @@ export class Board {
     t.started = false
     t.work!.stage = stage
     this.notify()
-    const prompt = assessmentPrompt(stage, t, run.input, answer, run.activity.snapshot(), settings)
     let assessment: Assessment
     try {
+      const activity = run.activity.snapshot(run.diff, answer)
+      if (stage === 'after') {
+        const { recent, ...evidence } = activity
+        t.work!.reviewEvidence = evidence
+        this.save()
+      }
+      const prompt = assessmentPrompt(stage, t, run.input, answer, activity, settings)
       const raw = await this.runtime!.inspect(choice, t.cwd, prompt, run.control.signal)
-      assessment = parseAssessment(raw, settings, stage, answer, t.work?.verification)
+      assessment = parseAssessment(raw, settings, stage, answer, t.work?.verification, activity.checks)
     } catch (e) {
       if (this.runs.get(t.id) !== run) return true
       if (run.cancelling) {
@@ -1016,7 +1034,6 @@ export class Board {
         return this.finish(run, 'review', fallback.info, true)
       }
       if (run.settings.review === 'rules' || run.job.reviewer) {
-        this.save()
         if (await this.assess(run, 'after', answer)) return
       }
       if (run.settings.review === 'rules') return this.finish(run, 'done', '검토 기준 통과 · 자동 완료')
@@ -1039,7 +1056,10 @@ export class Board {
       }
     }
     t.checking = false
-    if (t.work) t.work.context = undefined
+    if (t.work && !(status === 'review' && t.work.stage === 'before')) {
+      t.work.context = undefined
+      t.work.previousEvidence = undefined
+    }
     if (status === 'stopped' && t.work) t.work.stage = undefined
     if (status === 'stopped' && t.next) t.next.paused = true
     this.runs.delete(t.id)
@@ -1161,6 +1181,8 @@ export class Board {
       }
       const last = [...run.messages.values()].findLast((m) => m.role === 'agent')
       void this.completed(run, last?.text || '').catch((e) => this.finish(run, 'review', errorText(e), true))
+    } else if (method === 'item/commandExecution/outputDelta') {
+      run.activity.appendOutput(run.items.get(p.itemId), p.delta)
     } else if (method === 'item/started' || method === 'item/completed') {
       const item = p.item
       if (method === 'item/completed') run.items.delete(item.id)
@@ -1255,15 +1277,20 @@ export class Board {
     }
     this.applyDecision(run, id, p, plan)
   }
-  private record(run: Run, plan: Decision, result: ApprovalRecord['result']) {
+  private record(run: Run, plan: Decision, result: ApprovalRecord['result'], command?: string) {
+    run.activity.approval({ kind: plan.kind, result, command: command || undefined })
     const entry = { at: Date.now(), kind: plan.kind, result, reason: plan.risk }
     // Store only fixed explanations, never command arguments, credentials or plugin payloads.
     run.task.approvalLog = [entry, ...(run.task.approvalLog || [])].slice(0, 20)
   }
   private applyDecision(run: Run, id: RpcId, p: Payload, plan: Decision) {
+    const command =
+      plan.kind === 'command' && typeof p.command === 'string'
+        ? commandLabel(p.command.slice(0, 16000))
+        : undefined
     if (plan.action !== 'ask') {
       const allow = plan.action === 'allow'
-      this.record(run, plan, allow ? 'delegated' : 'blocked')
+      this.record(run, plan, allow ? 'delegated' : 'blocked', command)
       if (!allow) run.denied = true
       if (plan.action === 'stop') {
         run.securityStop = plan.risk
@@ -1293,7 +1320,7 @@ export class Board {
       detail: plan.detail,
       reason: typeof reason === 'string' ? reason : '',
     }
-    run.requests.set(key, { id, approval, decision: plan })
+    run.requests.set(key, { id, approval, decision: plan, command })
     this.requestStatus(run)
   }
   private requestStatus(run: Run) {
@@ -1326,7 +1353,7 @@ export class Board {
       const yes = input.decision === 'accept'
       if (!yes) run.denied = true
       this.rpc.respond(req.id, yes ? plan.yes : plan.no)
-      this.record(run, plan, yes ? 'accepted' : 'declined')
+      this.record(run, plan, yes ? 'accepted' : 'declined', req.command)
     }
     run.requests.delete(input.request)
     this.requestStatus(run)

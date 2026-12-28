@@ -42,6 +42,8 @@ export const verificationLabels = {
   unverified: '확인 자료 부족',
 } as const
 export type Verification = {
+  proof?: 'general' | 'merge' | 'release' | 'ci'
+  target?: string
   criterion: string
   state: keyof typeof verificationLabels
   evidence: string
@@ -98,6 +100,8 @@ export type ReportFile = {
   count?: number
 }
 export type Work = {
+  previousEvidence?: import('./review-evidence.ts').ReviewEvidence
+  reviewEvidence?: import('./review-evidence.ts').ReviewEvidence
   verification?: Verification[]
   folder: string
   requestedAt: number
@@ -198,6 +202,7 @@ export type MemoryInfo = {
   sampled: number
 }
 export type BoardState = {
+  reviewTransferAvailable?: boolean
   reviewEvidenceAvailable?: boolean
   approvalPolicyAvailable?: boolean
   desktop?: boolean

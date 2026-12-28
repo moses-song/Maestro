@@ -122,7 +122,7 @@ export function runClaude(
   return new Promise<string>((resolve, reject) => {
     const child = spawn(cli, args, { cwd, windowsHide: true, signal, stdio: ['pipe', 'pipe', 'pipe'] })
     const timer = opts ? undefined : setTimeout(() => child.kill(), 150000)
-    const changes = new Map<string, string>()
+    const changes = new Map<string, { path: string; kind: 'write' | 'update' }>()
     let answer = '',
       denied = false,
       success = false,
@@ -146,7 +146,10 @@ export function runClaude(
             opts.event({ type: 'agentMessage', id: 'partial' + seq++, phase: 'commentary', text: block.text })
           if (block.type === 'tool_use') {
             if (['Write', 'Edit'].includes(block.name) && typeof block.input?.file_path === 'string')
-              changes.set(block.id, block.input.file_path)
+              changes.set(block.id, {
+                path: block.input.file_path,
+                kind: block.name === 'Edit' ? 'update' : 'write',
+              })
             opts.event({
               type: 'commandExecution',
               id: block.id,
@@ -158,14 +161,19 @@ export function runClaude(
       if (data.type === 'user' && opts && Array.isArray(data.message?.content)) {
         for (const result of data.message.content) {
           if (result.type !== 'tool_result') continue
-          const path = changes.get(result.tool_use_id)
+          const change = changes.get(result.tool_use_id)
           changes.delete(result.tool_use_id)
-          if (path && !result.is_error)
+          if (change && !result.is_error)
             opts.event({
               type: 'fileChange',
+              status: 'completed',
               id: 'edit-' + result.tool_use_id,
               changes: [
-                { path, diff: 'Claude Code에서 파일을 수정했습니다. 파일명을 눌러 현재 내용을 확인하세요.' },
+                {
+                  path: change.path,
+                  kind: { type: change.kind },
+                  diff: 'Claude Code에서 파일을 수정했습니다. 파일명을 눌러 현재 내용을 확인하세요.',
+                },
               ],
             })
         }

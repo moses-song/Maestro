@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { evidenceLines } from './review-evidence.ts'
 import { FileCheck2, Trash2, ClipboardCopy, AlertTriangle, CheckCircle2 } from 'lucide-react'
 import { api, dt, usePending, type Report } from './common.tsx'
 import { bytes } from './Controls.tsx'
@@ -208,7 +209,9 @@ export function Results({
 export function Findings({ t, choose }: { t: Task; choose: (s: string) => void }) {
   const reviewing = t.status === 'review' && !t.needsInput
   const rows = t.work?.verification || []
-  if (!reviewing && !rows.length) return null
+  const packet = t.work?.reviewEvidence
+  const evidence = packet ? evidenceLines(packet) : []
+  if (!reviewing && !rows.length && !evidence.length) return null
   return (
     <div className="findings">
       {!!rows.length && (
@@ -228,6 +231,19 @@ export function Findings({ t, choose }: { t: Task; choose: (s: string) => void }
               </div>
             </div>
           ))}
+        </details>
+      )}
+      {packet && !!evidence.length && (
+        <details className="verification review-record">
+          <summary>
+            검토 근거 · 파일 {packet.changes.length}건 · 실행 {packet.checks.length}건 · 승인 판단{' '}
+            {packet.approvals.length}건
+          </summary>
+          <ul>
+            {evidence.map((line, i) => (
+              <li key={i}>{line}</li>
+            ))}
+          </ul>
         </details>
       )}
       {reviewing && t.work?.checkedBy && (
