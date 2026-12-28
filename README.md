@@ -34,12 +34,6 @@
 
 체험 중에는 로그인과 모델 호출이 없고, 예시 업무는 종료하면 사라집니다.
 
-<details>
-<summary>시작 화면 보기</summary>
-
-![왼쪽은 내 업무, 오른쪽은 체험 모드](./docs/screens/welcome.png)
-
-</details>
 
 ## 계정과 새 업무
 
