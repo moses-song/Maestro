@@ -1,7 +1,6 @@
-import { useEffect, useState, useRef, useLayoutEffect, useCallback, memo, type ReactNode } from 'react'
-import Markdown, { defaultUrlTransform } from 'react-markdown'
-import { FileTools, FileList, FileMenu, InlineFile, fileFor } from './FileLinks.tsx'
-import gfm from 'remark-gfm'
+import { useEffect, useState, useRef, useLayoutEffect, useCallback, type ReactNode } from 'react'
+import { FileTools, FileList, FileMenu } from './FileLinks.tsx'
+import { PromptEditor, RichText } from './PromptEditor.tsx'
 import {
   ArrowUp,
   Bug,
@@ -52,43 +51,6 @@ import {
   type Report,
 } from './common.tsx'
 
-const RichText = memo(({ text, files }: { text: string; files?: Message['files'] }) => (
-  <div className="rich">
-    <Markdown
-      remarkPlugins={[gfm]}
-      urlTransform={(url) => (fileFor(files, url) ? url : defaultUrlTransform(url))}
-      components={{
-        a: ({ href, children }) => {
-          const file = fileFor(files, href)
-          if (file) return <InlineFile file={file}>{children}</InlineFile>
-          return href && /^https?:\/\//i.test(href) ? (
-            <a href={href} rel="noopener noreferrer" target="_blank">
-              {children}
-            </a>
-          ) : (
-            <code>{children}</code>
-          )
-        },
-        img: ({ src, alt }) => {
-          const file = fileFor(files, typeof src === 'string' ? src : undefined)
-          return file ? (
-            <InlineFile file={file}>{alt || file.path}</InlineFile>
-          ) : (
-            <span>[이미지 · {alt || '첨부 파일'}]</span>
-          )
-        },
-        table: ({ children }) => (
-          <div className="table-over">
-            <table>{children}</table>
-          </div>
-        ),
-      }}
-    >
-      {text.replace(/\[\[(?:MAESTRO|RELAY):(INPUT|BLOCKED)\]\]\s*$/, '')}
-    </Markdown>
-  </div>
-))
-
 function Copy({ text }: { text: string }) {
   const [ok, setOk] = useState(false)
   return (
@@ -108,7 +70,15 @@ function Copy({ text }: { text: string }) {
 function CopyIcon() {
   return <CopyGlyph size={14} />
 }
-export function MessageRow({ m, author }: { m: Message; author: string }) {
+export function MessageRow({
+  m,
+  author,
+  findings,
+}: {
+  m: Message
+  author: string
+  findings?: Task['findings']
+}) {
   if (m.role === 'action' || m.role === 'change')
     return (
       <div className="change-entry">
@@ -147,11 +117,11 @@ export function MessageRow({ m, author }: { m: Message; author: string }) {
       </div>
       {agent ? (
         <>
-          <RichText text={m.text} files={m.files} />
+          <RichText text={m.text} files={m.files} findings={findings} />
           <FileList files={m.files} />
         </>
       ) : (
-        <div className="prompt-text">{m.text}</div>
+        <RichText text={m.text} prompt />
       )}
     </article>
   )
@@ -359,6 +329,7 @@ export function Detail({
     } else if (follow.current) el.scrollTop = el.scrollHeight
   }, [history, live, tab, loading, running, t.status])
   const all = merge(history.data, live.messages)
+  const finalMessage = all.findLast((m) => m.role === 'agent' && m.turnId === t.lastTurn)
   const visible = all.filter((m) =>
     tab === 'chat'
       ? ['user', 'agent', 'progress'].includes(m.role)
@@ -500,7 +471,12 @@ export function Detail({
                   </div>
                 )}
               {visible.map((m) => (
-                <MessageRow key={m.turnId + m.id} m={m} author={author} />
+                <MessageRow
+                  key={m.turnId + m.id}
+                  m={m}
+                  author={author}
+                  findings={m === finalMessage && t.work?.stage === 'after' ? t.findings : undefined}
+                />
               ))}
               {tab === 'activity' && !!t.approvalLog?.length && (
                 <details className="approval-log" open>
@@ -542,7 +518,7 @@ export function Detail({
                           ? '확인할 지시'
                           : '보류된 지시'}
                   </b>
-                  <p>{t.queued.text}</p>
+                  <RichText text={t.queued.text} prompt />
                   {t.queued.after && (
                     <span>선행 업무 · {state.tasks.find((a) => a.id === t.queued?.after)?.title}</span>
                   )}
@@ -707,7 +683,7 @@ export function Detail({
                     (t.next.job.approvalMode === 'delegate' ? ' · 나 대신 승인' : ' · 직접 승인')}
                 </span>
               </div>
-              <p>{t.next.job.text}</p>
+              <RichText text={t.next.job.text} prompt />
               <div>
                 {!!t.next.job.attachments?.length && <small>첨부 {t.next.job.attachments.length}개</small>}
                 <button
@@ -804,9 +780,10 @@ export function Detail({
                   {agentNames[options.reviewer.agent]}에도 요청·첨부·결과·작업 내역 일부가 전달됩니다.
                 </p>
               )}
-            <textarea
+            <PromptEditor
               rows={2}
               ref={composer}
+              aria-label="메시지 입력"
               value={text}
               maxLength={32000}
               disabled={!state.connected || pending}
@@ -821,7 +798,7 @@ export function Detail({
                         ? '수정할 내용이나 추가 질문을 입력하세요'
                         : agentNames[options.agent || 'codex'] + '에 메시지 보내기'
               }
-              onChange={(e) => setText(e.target.value)}
+              onValue={setText}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                   e.preventDefault()

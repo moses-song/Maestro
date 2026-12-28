@@ -4,7 +4,14 @@ import { api, dt, usePending, type Report } from './common.tsx'
 import { bytes } from './Controls.tsx'
 import { FileMenu, FileList } from './FileLinks.tsx'
 import type { ResultLink } from './types.ts'
-import { rules, type Rule, type ReportFile, type Task, type ScratchFile } from './types.ts'
+import {
+  rules,
+  verificationLabels,
+  type Rule,
+  type ReportFile,
+  type Task,
+  type ScratchFile,
+} from './types.ts'
 
 function Saved({
   item,
@@ -199,29 +206,68 @@ export function Results({
   )
 }
 export function Findings({ t, choose }: { t: Task; choose: (s: string) => void }) {
-  if (t.status !== 'review' || t.needsInput) return null
+  const reviewing = t.status === 'review' && !t.needsInput
+  const rows = t.work?.verification || []
+  if (!reviewing && !rows.length) return null
   return (
     <div className="findings">
-      {t.work?.checkedBy && (
+      {!!rows.length && (
+        <details className="verification" open={reviewing || rows.some((r) => r.state === 'planned')}>
+          <summary>
+            필수 검증 ·{' '}
+            {rows.every((r) => r.state === 'planned')
+              ? rows.length + '개 예정'
+              : rows.filter((r) => r.state === 'passed').length + '/' + rows.length + ' 통과'}
+          </summary>
+          {rows.map((row, i) => (
+            <div key={i}>
+              <span className={row.state}>{verificationLabels[row.state]}</span>
+              <div>
+                <b>{row.criterion}</b>
+                {row.evidence && <p>{row.evidence}</p>}
+              </div>
+            </div>
+          ))}
+        </details>
+      )}
+      {reviewing && t.work?.checkedBy && (
         <div className="heading-row">
           <CheckCircle2 size={15} />
           검토 · {t.work.checkedBy}
         </div>
       )}
-      {t.findings?.map((f, i) => (
-        <div className="finding" key={i}>
-          <strong>{f.code in rules ? rules[f.code as Rule][0] : t.info}</strong>
-          <p>{f.detail}</p>
-          {f.question && <b>{f.question}</b>}
-          <div className="chips">
-            {f.options.map((option, k) => (
-              <button key={k} className="secondary" onClick={() => choose(f.question + ' → ' + option)}>
-                {option}
-              </button>
-            ))}
+      {reviewing &&
+        t.findings?.map((f, i) => (
+          <div className="finding" key={i}>
+            <strong>
+              {f.code === 'unverified'
+                ? '확인 자료 부족'
+                : f.code === 'check'
+                  ? '자동 판정 확인'
+                  : f.code in rules
+                    ? rules[f.code as Rule][0]
+                    : t.info}
+            </strong>
+            {f.code === 'ungrounded' &&
+              (f.excerpt ? (
+                <blockquote>
+                  <small>최종 답변 원문 · {f.line}행</small>
+                  <mark>{f.excerpt}</mark>
+                </blockquote>
+              ) : (
+                <p>답변에서 해당 문장의 위치를 특정할 수 없습니다.</p>
+              ))}
+            <p>{f.detail}</p>
+            {f.question && <b>{f.question}</b>}
+            <div className="chips">
+              {f.options.map((option, k) => (
+                <button key={k} className="secondary" onClick={() => choose(f.question + ' → ' + option)}>
+                  {option}
+                </button>
+              ))}
+            </div>
           </div>
-        </div>
-      ))}
+        ))}
     </div>
   )
 }

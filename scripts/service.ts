@@ -46,11 +46,13 @@ async function start() {
   }
   throw new Error('Could not start Maestro. Check .local/maestro.log')
 }
-async function restartWhenIdle(feature: 'fileActions' | 'approvalPolicyAvailable') {
+async function restartWhenIdle(
+  feature: 'fileActions' | 'approvalPolicyAvailable' | 'reviewEvidenceAvailable'
+) {
   const original = await readState()
   if (!original || !original.scope || !original.connected || resolve(original.home) !== base)
     throw new Error('The dashboard in this workspace is not ready.')
-  const deadline = Date.now() + 30 * 60_000
+  const deadline = Date.now() + (feature === 'reviewEvidenceAvailable' ? 360 : 30) * 60_000
   console.log('Waiting for this dashboard to finish its work.')
   while (Date.now() < deadline) {
     const state = await readState()
@@ -100,6 +102,8 @@ try {
     await restartWhenIdle('fileActions')
   } else if (process.argv[2] === 'apply-approvals') {
     await restartWhenIdle('approvalPolicyAvailable')
+  } else if (process.argv[2] === 'apply-review') {
+    await restartWhenIdle('reviewEvidenceAvailable')
   } else if (process.argv[2] === 'start') {
     await start()
     console.log('Maestro is running at ' + origin)

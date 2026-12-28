@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { PromptEditor } from './PromptEditor.tsx'
 import { ArrowUp, FolderPlus } from 'lucide-react'
 import { Roles, Attach } from './Controls.tsx'
 import type { BoardState, Prompt } from './types.ts'
@@ -127,22 +128,23 @@ export function CreateForm({
                 onChange={(e) => setTitle(e.target.value)}
               />
             </label>
-            <label className="field">
-              <span>업무 지시</span>
-              <textarea
+            <div className="field">
+              <PromptEditor
+                id="task-prompt"
+                label="업무 지시"
                 required
                 autoFocus
                 maxLength={32000}
                 rows={5}
-                placeholder="맡길 업무와 확인할 결과를 적어 주세요."
+                placeholder="맡길 업무와 확인할 결과를 적어 주세요. Markdown이나 엑셀 표를 붙여 넣을 수 있어요."
                 value={text}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing)
                     e.currentTarget.form?.requestSubmit()
                 }}
-                onChange={(e) => setText(e.target.value)}
+                onValue={setText}
               />
-            </label>
+            </div>
             <div className="field">
               <Attach files={files} set={setFiles} />
               <span>담당 에이전트</span>

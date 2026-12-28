@@ -34,6 +34,7 @@ import type { Store } from './store.ts'
 
 import { agentNames, defaults, rules, type Assessment, type Choice, type Finding } from '../src/types.ts'
 import { assessmentPrompt, issue, parseAssessment, workerInstructions } from './assessment.ts'
+import { RunEvidence } from './verification.ts'
 import { runClaude, claudeModels } from './claude.ts'
 import {
   newWork,
@@ -52,7 +53,7 @@ export type Runtime = {
 }
 type Run = {
   control: AbortController
-  activity: string
+  activity: RunEvidence
   input: string
   denied: boolean
   task: Task
@@ -186,6 +187,7 @@ export class Board {
     const tasks = [...this.tasks.values()].sort((a, b) => b.updated - a.updated)
     return {
       approvalPolicyAvailable: true,
+      reviewEvidenceAvailable: true,
       connected: this.connected,
       connecting: false,
       error: this.error,
@@ -516,7 +518,9 @@ export class Board {
     }
     if (old?.status === 'review' && old.work?.stage === 'after' && old.findings?.length) {
       const questions = old.findings
-        .map((f) => f.question || f.detail)
+        .map(
+          (f) => (f.excerpt ? '답변 인용 ' + JSON.stringify(f.excerpt) + '\n' : '') + (f.question || f.detail)
+        )
         .join('\n')
         .slice(0, 5000)
       job.text = validatedText(
@@ -739,7 +743,7 @@ export class Board {
       }
       const run: Run = {
         control: new AbortController(),
-        activity: '',
+        activity: new RunEvidence(),
         denied: false,
         input:
           task.queued.text +
@@ -794,11 +798,11 @@ export class Board {
     t.started = false
     t.work!.stage = stage
     this.notify()
-    const prompt = assessmentPrompt(stage, t, run.input, answer, run.activity, settings)
+    const prompt = assessmentPrompt(stage, t, run.input, answer, run.activity.snapshot(), settings)
     let assessment: Assessment
     try {
       const raw = await this.runtime!.inspect(choice, t.cwd, prompt, run.control.signal)
-      assessment = parseAssessment(raw, settings, stage)
+      assessment = parseAssessment(raw, settings, stage, answer, t.work?.verification)
     } catch (e) {
       if (this.runs.get(t.id) !== run) return true
       if (run.cancelling) {
@@ -821,6 +825,7 @@ export class Board {
       return true
     }
     t.checking = false
+    t.work!.verification = assessment.verification
     if (stage === 'after')
       Object.assign(t.work!, {
         summary: assessment.summary,
@@ -842,7 +847,13 @@ export class Board {
       this.finish(
         run,
         'review',
-        first.code in rules ? rules[first.code as keyof typeof rules][0] : '추가 확인 필요',
+        first.code === 'unverified'
+          ? '확인 자료 부족'
+          : first.code === 'validation'
+            ? '필수 검증 실패·누락'
+            : first.code in rules
+              ? rules[first.code as keyof typeof rules][0]
+              : '추가 확인 필요',
         true
       )
       return true
@@ -860,7 +871,7 @@ export class Board {
     if (run.cancelling) return this.finish(run, 'stopped', '실행 전 취소됨')
     const workPath = this.runtime && job.access === 'workspace-write' ? scratch(t) : undefined
     if (t.work) t.work.stage = undefined
-    const instructions = workerInstructions(run.settings, workPath)
+    const instructions = workerInstructions(run.settings, workPath, t.work?.verification)
     t.info = agentNames[t.agent || 'codex'] + ' · 실행 중'
     this.notify()
     if (t.agent === 'claude') {
@@ -1162,17 +1173,7 @@ export class Board {
       if (m && (m.text || !run.messages.has(item.id))) {
         run.messages.set(item.id, m)
         if (method === 'item/completed' && ['change', 'action'].includes(m.role)) {
-          run.activity = (
-            run.activity +
-            '\n' +
-            m.role +
-            ' ' +
-            m.text +
-            ' ' +
-            (item.status || '') +
-            ' ' +
-            (item.exitCode ?? '')
-          ).slice(-6500)
+          run.activity.add(item, m)
         }
         if (run.messages.size > 180) this.trimRun(run)
         this.notify(task.id)

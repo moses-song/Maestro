@@ -3,7 +3,14 @@ import { mkdirSync, existsSync, writeFileSync, readFileSync, realpathSync, lstat
 import { join } from 'node:path'
 import { capture, runPath, selectedCleanup } from '../skills/maestro-cleanup/scripts/cleanup.ts'
 import { check } from './policy.ts'
-import { agentNames, type Task, type Prompt, type Work, type ReportFile } from '../src/types.ts'
+import {
+  agentNames,
+  verificationLabels,
+  type Task,
+  type Prompt,
+  type Work,
+  type ReportFile,
+} from '../src/types.ts'
 
 export function newWork(task: Task, job: Prompt, now = Date.now()): Work {
   const time = new Date(now)
@@ -70,8 +77,35 @@ export function writeReport(t: Task) {
     '## 요약',
     '',
     summary,
+    ...(w.verification?.length
+      ? [
+          '',
+          '## 필수 검증',
+          '',
+          ...w.verification.map(
+            (row) =>
+              '- **' +
+              verificationLabels[row.state] +
+              '** · ' +
+              row.criterion +
+              (row.evidence ? ' — ' + row.evidence : '')
+          ),
+        ]
+      : []),
     ...(w.sources?.length ? ['', '## 근거', '', ...w.sources.map((s) => '- ' + s)] : []),
-    ...(t.findings?.length ? ['', '## 확인한 항목', '', ...t.findings.map((f) => '- ' + f.detail)] : []),
+    ...(t.findings?.length
+      ? [
+          '',
+          '## 확인한 항목',
+          '',
+          ...t.findings.map(
+            (f) =>
+              '- ' +
+              f.detail +
+              (f.excerpt ? '\n  - 답변 ' + f.line + '행 인용 ' + JSON.stringify(f.excerpt) : '')
+          ),
+        ]
+      : []),
     '',
     '## 결과',
     '',
