@@ -17,6 +17,7 @@
 - 터미널을 열어 두고, 업무를 마친 뒤 `Ctrl + C`로 종료하세요.
 - Windows PowerShell에서는 `npm.cmd`를 사용할 수 있습니다.
 - macOS는 Finder, Linux는 `xdg-open`을 사용합니다. 그래픽 환경이 없으면 미리보기와 경로 복사를 이용하세요.
+- WSL에서는 `C:\Users\...` 형식으로 입력한 프로젝트 경로를 `/mnt/c/Users/...`로 자동 변환합니다. 드라이브가 기본 위치(`/mnt`)에 연결되어 있어야 합니다.
 
 <details>
 <summary>기존 Windows 명령 파일 사용 방법</summary>
