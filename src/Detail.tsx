@@ -777,7 +777,8 @@ export function Detail({
               options.reviewer &&
               options.reviewer.agent !== (options.agent || 'codex') && (
                 <p className="explain warning">
-                  {agentNames[options.reviewer.agent]}에도 요청·첨부·결과·작업 내역 일부가 전달됩니다.
+                  {agentNames[options.reviewer.agent]}에도 요청·첨부·결과와 직전 대화, 파일 경로·실행
+                  결과·승인 판단 요약이 전달됩니다.
                 </p>
               )}
             <PromptEditor

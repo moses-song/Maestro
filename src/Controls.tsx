@@ -308,7 +308,10 @@ export function Roles({
       {(state.settings.review === 'rules' || reviewer) && (
         <p className="explain">
           {reviewer && lead !== reviewer.agent ? (
-            <b>다른 서비스에도 요청·첨부·결과와 직전 대화 및 작업 내역 일부가 전달됩니다. </b>
+            <b>
+              다른 서비스에도 요청·첨부·결과와 직전 대화, 파일 경로·실행 결과·승인 판단 요약이
+              전달됩니다.{' '}
+            </b>
           ) : null}
           결과 판정에 모델을 한 번 더 호출합니다.
           {options.access === 'workspace-write' && state.settings.review === 'rules'
@@ -453,6 +456,16 @@ export function SettingsForm({
                   : '독립 검토 담당을 선택하면 아래 기준으로 추가 확인합니다. 기존 완료 방식도 적용됩니다.'}
               </p>
             </section>
+            {form.review === 'rules' && (
+              <section>
+                <strong>검토 근거</strong>
+                <p>
+                  {state.reviewTransferAvailable
+                    ? '업무별 변경 파일과 실행 결과, 승인 판단을 함께 전달합니다. 업무 상세의 검토 근거에서 확인하세요.'
+                    : '현재 서버는 이전 검토 방식을 사용합니다. 진행·대기 중인 업무가 끝난 뒤 최신 서버로 다시 시작하면 새 방식이 적용됩니다.'}
+                </p>
+              </section>
+            )}
             <section className="rule-list">
               {ruleKeys.map((k, i) => (
                 <label key={k}>

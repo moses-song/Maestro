@@ -130,7 +130,7 @@ export class Codex implements Transport {
     })
     try {
       await this.call('initialize', {
-        clientInfo: { name: 'maestro_local', title: 'Maestro', version: '0.2.5' },
+        clientInfo: { name: 'maestro_local', title: 'Maestro', version: '0.2.6' },
         // Command-specific extra permissions and available decisions are otherwise omitted.
         capabilities: { experimentalApi: true },
       })
