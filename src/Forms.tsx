@@ -147,8 +147,19 @@ export function CreateForm({
               <Attach files={files} set={setFiles} />
               <span>담당 에이전트</span>
               <Roles state={state} options={options} set={setOptions} account={account} />
-              <span>모델 · 추론 · 권한</span>
+              <span>
+                모델 · 추론 · 권한
+                {state.approvalPolicyAvailable && options.agent !== 'claude' ? ' · 승인' : ''}
+              </span>
               <ModelFields state={state} options={options} set={setOptions} />
+              {state.approvalPolicyAvailable && options.agent !== 'claude' && (
+                <p className="explain">
+                  {(options.approvalMode ?? state.settings.approvalMode) === 'delegate'
+                    ? 'Codex 추가 요청 중 확인된 조회와 새 폴더·텍스트 문서 생성만 대신 승인합니다. 비용·개인정보·외부 전송은 직접 확인합니다.'
+                    : 'Codex가 보내는 추가 승인 요청을 직접 검토합니다.'}{' '}
+                  PC 위협 징후는 차단합니다.
+                </p>
+              )}
             </div>
             <label className="field">
               <span>

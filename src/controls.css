@@ -141,8 +141,66 @@
 .model-fields label:has(select[aria-label='추론 수준']) {
   width: 110px;
 }
-.model-fields label:last-child {
+.model-fields label:has(select[aria-label='실행 권한']) {
   width: 121px;
+}
+.model-fields label.approval-choice {
+  width: 143px;
+  color: #3552ae;
+  background: #f0f4ff;
+}
+.policy-guide,
+.approval-log {
+  font-size: 13px;
+  line-height: 1.55;
+  background: #f6f8fd;
+  color: #41516a;
+  padding: 12px 14px;
+  border-radius: 10px;
+  margin: 10px 0;
+}
+.policy-guide,
+.approval-log > div {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 8px 12px;
+}
+.policy-guide strong,
+.approval-log strong {
+  color: #3858c5;
+}
+.policy-guide strong:nth-of-type(2),
+.approval-risk {
+  font-weight: 650;
+  color: #915100;
+}
+.policy-guide strong:last-of-type,
+.approval-log .blocked,
+.approval-log .declined {
+  color: #b33344;
+}
+.approval-log summary {
+  font-weight: 650;
+  cursor: pointer;
+}
+.approval-log > div {
+  margin-top: 9px;
+  gap: 2px 10px;
+}
+.approval-log time {
+  grid-column: 2;
+  font-size: 12px;
+  color: #62728b;
+}
+@media (max-width: 720px) {
+  .compose .model-fields:has(.approval-choice),
+  .form .model-fields:has(.approval-choice) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .model-fields:has(.approval-choice) label {
+    width: 100%;
+  }
 }
 .form .model-fields label {
   height: 40px;

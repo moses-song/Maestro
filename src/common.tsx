@@ -16,7 +16,7 @@ import {
   Cpu,
   Gauge,
 } from 'lucide-react'
-import type { BoardState, Options, Status, Task, Model } from './types.ts'
+import type { ApprovalMode, BoardState, Options, Status, Task, Model } from './types.ts'
 
 let accountScope = ''
 export function setAccountScope(scope = '') {
@@ -164,7 +164,31 @@ export function pickOptions(models: Model[], t?: Task): Options {
     model: m?.id || '',
     effort: selected?.effort && m?.efforts.includes(selected.effort) ? selected.effort : m?.effort || '',
     access: selected?.access || 'workspace-write',
+    approvalMode: selected?.approvalMode ?? t?.approvalMode,
   }
+}
+export function ApprovalSelect({
+  value,
+  change,
+  disabled,
+  label = '승인 방식',
+}: {
+  value: ApprovalMode
+  change: (value: ApprovalMode) => void
+  disabled?: boolean
+  label?: string
+}) {
+  return (
+    <select
+      aria-label={label}
+      value={value}
+      disabled={disabled}
+      onChange={(e) => change(e.target.value as ApprovalMode)}
+    >
+      <option value="delegate">나 대신 승인</option>
+      <option value="manual">직접 승인</option>
+    </select>
+  )
 }
 export function ModelFields({
   state,
@@ -178,6 +202,7 @@ export function ModelFields({
   disabled?: boolean
 }) {
   const model = state.models.find((m) => m.id === options.model)
+  const mode = options.approvalMode ?? state.settings.approvalMode ?? 'manual'
   return (
     <div className="model-fields">
       <label title="담당 모델">
@@ -235,6 +260,20 @@ export function ModelFields({
         </select>
         <ChevronDown size={13} />
       </label>
+      {state.approvalPolicyAvailable && options.agent !== 'claude' && (
+        <label
+          className="approval-choice"
+          title="Codex 추가 요청 · 확인된 저위험 작업만 대신 승인합니다. 개인정보·비용·외부 전송은 직접 확인합니다."
+        >
+          {mode === 'delegate' ? <ShieldCheck size={15} /> : <MessageCircleQuestion size={15} />}
+          <ApprovalSelect
+            value={mode}
+            change={(approvalMode) => set({ ...options, approvalMode })}
+            disabled={disabled}
+          />
+          <ChevronDown size={13} />
+        </label>
+      )}
     </div>
   )
 }

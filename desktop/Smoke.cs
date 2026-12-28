@@ -58,6 +58,7 @@ sealed partial class Shell
             await web.CoreWebView2.ExecuteScriptAsync("document.querySelector('.scrim')?.click()");
             await web.CoreWebView2.ExecuteScriptAsync("document.querySelector('.primary.new').click()");
             await WaitFor("document.querySelector('form textarea')");
+            await WaitFor("document.querySelector('form .approval-choice select')?.value === 'delegate'");
             await Snapshot("new-task");
             await web.CoreWebView2.ExecuteScriptAsync("document.querySelector('form footer .secondary').click()");
             await WaitFor("!document.querySelector('form textarea')");

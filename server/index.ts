@@ -130,7 +130,7 @@ const host: Host = {
         if (!evaluator.event(method, p)) host.board?.event(method, p)
       }
       next.onRequest = (id, method, p) => {
-        if (host.board) host.board.request(id, method, p)
+        if (rpc === next && host.board) host.board.request(id, method, p)
         else next.fail(id)
       }
       next.onClose = (reason) => {

@@ -23,6 +23,7 @@ import {
 } from 'lucide-react'
 import {
   agentNames,
+  approvalKinds,
   type Approval,
   type BoardState,
   type History,
@@ -168,13 +169,10 @@ function Request({
   return (
     <div className="approval">
       <strong>
-        {request.kind === 'questions'
-          ? '답변 요청'
-          : request.kind === 'command'
-            ? '명령 실행 승인 요청'
-            : '파일 변경 승인 요청'}
+        {request.kind === 'questions' ? '답변 요청' : approvalKinds[request.kind] + ' · 직접 확인'}
       </strong>
-      {request.reason && <p>{request.reason}</p>}
+      {request.risk && <p className="approval-risk">{request.risk}</p>}
+      {request.reason && <p>요청 설명 · {request.reason}</p>}
       {request.detail && <pre>{request.detail}</pre>}
       {request.kind === 'questions' ? (
         <>
@@ -217,7 +215,7 @@ function Request({
           </button>
           <button disabled={disabled} className="primary" onClick={() => submit({ decision: 'accept' })}>
             <Check size={15} />
-            이번만 허용
+            {request.kind === 'permissions' ? '이번 턴만 허용' : '이번만 허용'}
           </button>
         </div>
       )}
@@ -417,6 +415,9 @@ export function Detail({
             <small>
               {author}
               {t.reviewer ? ' → ' + agentNames[t.reviewer.agent] : ''}
+              {active &&
+                t.approvalMode &&
+                (t.approvalMode === 'delegate' ? ' · 나 대신 승인' : ' · 직접 승인')}
             </small>
           </div>
           <h2 title={t.title}>{t.title}</h2>
@@ -484,18 +485,46 @@ export function Detail({
                   </button>
                 </div>
               )}
-              {!loading && !visible.length && !loadError && !t.queued && !running && (
-                <div className="muted centered">
-                  {tab === 'files'
-                    ? '불러온 기록에 파일 변경이 없습니다.'
-                    : tab === 'activity'
-                      ? '불러온 기록에 명령 실행이 없습니다.'
-                      : '표시할 대화가 없습니다.'}
-                </div>
-              )}
+              {!loading &&
+                !visible.length &&
+                !loadError &&
+                !t.queued &&
+                !running &&
+                !(tab === 'activity' && t.approvalLog?.length) && (
+                  <div className="muted centered">
+                    {tab === 'files'
+                      ? '불러온 기록에 파일 변경이 없습니다.'
+                      : tab === 'activity'
+                        ? '불러온 기록에 명령 실행이 없습니다.'
+                        : '표시할 대화가 없습니다.'}
+                  </div>
+                )}
               {visible.map((m) => (
                 <MessageRow key={m.turnId + m.id} m={m} author={author} />
               ))}
+              {tab === 'activity' && !!t.approvalLog?.length && (
+                <details className="approval-log" open>
+                  <summary>승인 기록 · 최근 {t.approvalLog.length}건</summary>
+                  {t.approvalLog.map(({ at, kind, result, reason }, i) => (
+                    <div key={at + '-' + i}>
+                      <strong className={result}>
+                        {
+                          {
+                            delegated: '대리 승인',
+                            accepted: '직접 승인',
+                            declined: '직접 거절',
+                            blocked: '차단',
+                          }[result]
+                        }
+                      </strong>
+                      <span>
+                        {approvalKinds[kind]} · {reason}
+                      </span>
+                      <time>{dt(at)}</time>
+                    </div>
+                  ))}
+                </details>
+              )}
               {tab === 'files' && live.diff && (
                 <details className="activity">
                   <summary>이번 작업 전체 변경 내역</summary>
@@ -550,10 +579,19 @@ export function Detail({
                           className="text-btn"
                           disabled={pending || !!text.trim() || !!files.length}
                           onClick={() => {
-                            const { text, attachments, model, effort, access, agent, reviewer } = t.queued!
+                            const {
+                              text,
+                              attachments,
+                              model,
+                              effort,
+                              access,
+                              agent,
+                              reviewer,
+                              approvalMode,
+                            } = t.queued!
                             setText(text)
                             setFiles(attachments || [])
-                            if (held) changeOptions({ model, effort, access, agent, reviewer })
+                            if (held) changeOptions({ model, effort, access, agent, reviewer, approvalMode })
                             composer.current?.focus()
                           }}
                         >
@@ -665,6 +703,8 @@ export function Detail({
                 <span>
                   {modelName(t.next.job.model)} · {efforts[t.next.job.effort] || t.next.job.effort || '기본'}{' '}
                   · {t.next.job.access === 'read-only' ? '읽기 전용' : '폴더 수정'}
+                  {t.next.job.approvalMode &&
+                    (t.next.job.approvalMode === 'delegate' ? ' · 나 대신 승인' : ' · 직접 승인')}
                 </span>
               </div>
               <p>{t.next.job.text}</p>
@@ -678,10 +718,11 @@ export function Detail({
                   onClick={() => {
                     const next = t.next!
                     action('unreserve', { key: next.key }, () => {
-                      const { text, attachments, model, effort, access, agent, reviewer } = next.job
+                      const { text, attachments, model, effort, access, agent, reviewer, approvalMode } =
+                        next.job
                       setText(text)
                       setFiles(attachments || [])
-                      changeOptions({ model, effort, access, agent, reviewer })
+                      changeOptions({ model, effort, access, agent, reviewer, approvalMode })
                       composer.current?.focus()
                     })
                   }}

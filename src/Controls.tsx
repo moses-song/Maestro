@@ -27,7 +27,16 @@ import {
   type Prompt,
   type Settings,
 } from './types.ts'
-import { api, modelName, Modal, pickOptions, usePending, efforts, type Report } from './common.tsx'
+import {
+  api,
+  ApprovalSelect,
+  modelName,
+  Modal,
+  pickOptions,
+  usePending,
+  efforts,
+  type Report,
+} from './common.tsx'
 
 const agents: Agent[] = ['codex', 'claude']
 export function AccountPanel({
@@ -218,7 +227,13 @@ export function Roles({
               disabled={(unavailable && !account) || (fixedAgent && a !== lead)}
               onClick={() => {
                 if (unavailable) return account?.()
-                set({ ...pickOptions(group), agent: a, access: options.access, reviewer })
+                set({
+                  ...pickOptions(group),
+                  agent: a,
+                  access: options.access,
+                  reviewer,
+                  approvalMode: options.approvalMode,
+                })
               }}
             >
               <span className={'provider ' + a}>{a === 'codex' ? 'C' : '✳'}</span>
@@ -460,12 +475,41 @@ export function SettingsForm({
               ))}
             </section>
             <p>
-              판정 오류와 저장 실패는 직접 확인이 필요합니다. 실제 명령 및 파일 권한 요청은 별도로 승인합니다.
+              판정 오류와 저장 실패는 직접 확인이 필요합니다. Codex 추가 승인 방식은 실행·동기화에서
+              설정합니다.
             </p>
           </>
         )}
         {tab === 'run' && (
           <>
+            {state.approvalPolicyAvailable && (
+              <section>
+                <label className="row">
+                  Codex 기본 승인 방식
+                  <ApprovalSelect
+                    label="기본 승인 방식"
+                    value={form.approvalMode ?? 'manual'}
+                    change={(approvalMode) => set({ ...form, approvalMode })}
+                  />
+                </label>
+                <p>
+                  새 업무와 승인 방식을 정하지 않은 업무에 적용합니다. 업무별로 메시지 입력란에서 바꿀 수
+                  있습니다.
+                </p>
+                <div className="policy-guide">
+                  <strong>대신 승인</strong>
+                  <span>작업 폴더·로컬 파일 플러그인 조회, 폴더 수정 시 새 폴더·텍스트 문서 생성</span>
+                  <strong>직접 확인</strong>
+                  <span>개인정보·비용·외부 전송, 기존 파일 변경, 영향이 불확실한 요청</span>
+                  <strong>자동 차단</strong>
+                  <span>보안 기능 해제, 외부 코드 즉시 실행 등 위협 징후</span>
+                </div>
+                <p>
+                  직접 승인에서도 보안 차단은 유지합니다. Codex가 Maestro에 보낸 요청에만 적용하며 백신을
+                  대신할 수 없습니다.
+                </p>
+              </section>
+            )}
             <section>
               <label className="row">
                 동시 실행 수
