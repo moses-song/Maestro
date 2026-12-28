@@ -30,17 +30,32 @@ export const rules = {
   ],
   impact: ['되돌리기 어려운 작업', '삭제·배포·외부 전송·유료 실행 등 영향이 큰 경우'],
   privacy: ['민감정보 포함', '개인정보·비밀키·사내 제한 자료가 노출될 수 있는 경우'],
-  validation: ['검증 실패·미완료', '필수 테스트 실패, 누락된 결과, 요청과 결과의 불일치'],
+  validation: ['필수 검증', '요청한 결과와 필수 테스트를 확인하고, 실패·누락과 근거 부족을 구분'],
 } as const
 export type Rule = keyof typeof rules
 export const ruleKeys = Object.keys(rules) as Rule[]
+export const verificationLabels = {
+  planned: '확인 예정',
+  passed: '통과',
+  failed: '실패',
+  missing: '결과 누락',
+  unverified: '확인 자료 부족',
+} as const
+export type Verification = {
+  criterion: string
+  state: keyof typeof verificationLabels
+  evidence: string
+}
 export type Finding = {
-  code: Rule | 'check' | 'blocked' | 'question' | 'save'
+  code: Rule | 'unverified' | 'check' | 'blocked' | 'question' | 'save'
+  excerpt?: string
+  line?: number
   detail: string
   question: string
   options: string[]
 }
 export type Assessment = {
+  verification: Verification[]
   summary: string
   basis: 'grounded' | 'generated' | 'uncertain' | 'na'
   sources: string[]
@@ -83,6 +98,7 @@ export type ReportFile = {
   count?: number
 }
 export type Work = {
+  verification?: Verification[]
   folder: string
   requestedAt: number
   prompt: string
@@ -182,6 +198,7 @@ export type MemoryInfo = {
   sampled: number
 }
 export type BoardState = {
+  reviewEvidenceAvailable?: boolean
   approvalPolicyAvailable?: boolean
   desktop?: boolean
   demo?: boolean

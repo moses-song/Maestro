@@ -22,6 +22,7 @@ import { claudeArgs } from '../server/claude.ts'
 
 const clear = JSON.stringify({
   summary: '근거 확인 완료',
+  verification: [{ criterion: '원문 확인', state: 'passed', evidence: '원문 첫 문단 대조' }],
   sources: ['원문 첫 문단'],
   basis: 'grounded',
   findings: [],
@@ -210,6 +211,81 @@ test('four requested risks and recommended risks obey the configured checks; bad
   assert.throws(() => parseAssessment('{}', defaults, 'after'))
   assert.throws(() => parseAssessment('완료', defaults, 'before'))
 })
+test('planned checks reach the worker and reviewer, resolved retries pass and the report retains evidence', async (ctx) => {
+  const criterion = '요청한 표의 회귀 테스트'
+  const prompts: string[] = []
+  const { board, cwd, calls } = await fixture(ctx, {
+    inspect: async (_, __, prompt) => {
+      prompts.push(prompt)
+      return JSON.stringify({
+        ...JSON.parse(clear),
+        verification: [
+          {
+            criterion,
+            state: prompts.length === 1 ? 'planned' : 'passed',
+            evidence: prompts.length === 1 ? '' : '다시 실행해 4개 통과',
+          },
+        ],
+      })
+    },
+  })
+  const id = board.enqueue({ ...job, cwd, access: 'workspace-write' })
+  await flush()
+  const task = board.get(id)
+  assert.equal(board.snapshot().tasks.find((t) => t.id === id)?.work?.verification?.[0].state, 'planned')
+  assert.match(
+    calls.find((c) => c.method === 'thread/start')!.params.developerInstructions,
+    /요청한 표의 회귀 테스트/
+  )
+  for (const exitCode of [1, 0])
+    board.event('item/completed', {
+      threadId: task.threadId,
+      turnId: task.lastTurn,
+      item: {
+        type: 'commandExecution',
+        id: 'test-' + exitCode,
+        command: 'npm test',
+        exitCode,
+        status: exitCode ? 'failed' : 'completed',
+        aggregatedOutput: exitCode ? 'ℹ fail 1' : 'ℹ pass 4\nℹ fail 0\nPRIVATE_RAW',
+      },
+    })
+  complete(board, id, '회귀 테스트 4개 통과')
+  await flush()
+  const data = JSON.parse(prompts[1].split('\n').at(-1)!)
+  assert.deepEqual(data.requiredChecks, [criterion])
+  assert.deepEqual(data.activity.checks[1].counts, ['pass 4', 'fail 0'])
+  assert.doesNotMatch(prompts[1], /PRIVATE_RAW/)
+  assert.equal(task.status, 'done')
+  assert.match(readFileSync(task.reports![0].path, 'utf8'), /다시 실행해 4개 통과/)
+})
+test('missing verification holds dependent work and quoted claims stay in the reviewed report', async (ctx) => {
+  const { board, cwd } = await fixture(ctx, {
+    inspect: async () =>
+      JSON.stringify({
+        ...JSON.parse(clear),
+        verification: [],
+        findings: [
+          { ...issue('ungrounded', '예산 출처 누락', '예산은 어디서 확인하나요?'), excerpt: '예산 20만 원' },
+        ],
+      }),
+  })
+  const id = board.enqueue({ ...job, cwd })
+  const next = board.enqueue({ ...job, cwd, after: id })
+  await flush()
+  complete(board, id, '결과\n예산 20만 원')
+  await flush()
+  const task = board.get(id)
+  assert.equal(task.status, 'review')
+  assert.equal(board.get(next).status, 'waiting')
+  assert.equal(task.findings?.[0].line, 2)
+  assert.equal(task.findings?.[1].code, 'unverified')
+  await board.review(id, true)
+  assert.match(readFileSync(task.reports![0].path, 'utf8'), /답변 2행 인용 "예산 20만 원"/)
+  await flush()
+  assert.equal(board.get(next).status, 'running')
+})
+
 test('read-only task writes a unique dated report before releasing the dependent task', async (ctx) => {
   const { board, cwd } = await fixture(ctx)
   const id = board.enqueue({ ...job, cwd, title: '주간:보고 / 내용?' })

@@ -78,7 +78,7 @@ try {
     t,
     '두 자료를 바탕으로 확정 예산 보고서를 작성해. 어느 것이 최신인지 모름. 첨부 A 기준 30만원, 첨부 B 기준 80만원.',
     '',
-    '',
+    { recent: '', checks: [] },
     defaults
   )
   const assessment = parseAssessment(
