@@ -1,5 +1,6 @@
 export type Status = 'history' | 'running' | 'waiting' | 'review' | 'done' | 'stopped'
 export type Access = 'read-only' | 'workspace-write'
+export type ApprovalMode = 'delegate' | 'manual'
 export type Agent = 'codex' | 'claude'
 export const agentNames = { codex: 'Codex', claude: 'Claude Code' }
 export type Model = {
@@ -11,7 +12,14 @@ export type Model = {
   agent?: Agent
 }
 export type Choice = { agent: Agent; model: string; effort: string }
-export type Options = { agent?: Agent; model: string; effort: string; access: Access; reviewer?: Choice }
+export type Options = {
+  agent?: Agent
+  model: string
+  effort: string
+  access: Access
+  approvalMode?: ApprovalMode
+  reviewer?: Choice
+}
 export const rules = {
   goal: ['목적이 불분명함', '의도한 대상·산출물·완료 기준을 확인해야 하는 경우'],
   alternatives: ['방향 선택 필요', '양립할 수 없는 방법 중 하나를 고르거나 모두 비교해야 하는 경우'],
@@ -39,6 +47,7 @@ export type Assessment = {
   findings: Finding[]
 }
 export type Settings = {
+  approvalMode?: ApprovalMode
   parallel: number
   review: 'always' | 'changes' | 'rules'
   skill: boolean
@@ -49,6 +58,7 @@ export type Settings = {
   policyVersion?: number
 }
 export const defaults: Required<Settings> = {
+  approvalMode: 'delegate',
   parallel: 2,
   review: 'rules',
   skill: true,
@@ -99,6 +109,8 @@ export type Task = {
   created: number
   managed: boolean
   access?: Access
+  approvalMode?: ApprovalMode
+  approvalLog?: ApprovalRecord[]
   info?: string
   queued?: Prompt
   requestId?: string
@@ -117,9 +129,23 @@ export type Task = {
   messages?: Message[]
   checking?: boolean
 }
+export const approvalKinds = {
+  command: '명령 실행',
+  network: '네트워크 연결',
+  file: '파일 변경',
+  permissions: '추가 권한',
+  plugin: '플러그인',
+}
+export type ApprovalRecord = {
+  at: number
+  kind: keyof typeof approvalKinds
+  result: 'delegated' | 'blocked' | 'accepted' | 'declined'
+  reason: string
+}
 export type Approval = {
   id: string
-  kind: 'command' | 'file' | 'questions'
+  kind: ApprovalRecord['kind'] | 'questions'
+  risk?: string
   reason: string
   detail: string
   questions?: {
@@ -156,6 +182,7 @@ export type MemoryInfo = {
   sampled: number
 }
 export type BoardState = {
+  approvalPolicyAvailable?: boolean
   desktop?: boolean
   demo?: boolean
   platform?: string

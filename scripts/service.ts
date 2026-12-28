@@ -46,7 +46,7 @@ async function start() {
   }
   throw new Error('Could not start Maestro. Check .local/maestro.log')
 }
-async function restartWhenIdle() {
+async function restartWhenIdle(feature: 'fileActions' | 'approvalPolicyAvailable') {
   const original = await readState()
   if (!original || !original.scope || !original.connected || resolve(original.home) !== base)
     throw new Error('The dashboard in this workspace is not ready.')
@@ -56,8 +56,8 @@ async function restartWhenIdle() {
     const state = await readState()
     if (!state || state.scope !== original.scope || resolve(state.home) !== base)
       throw new Error('Dashboard or account changed. Update skipped.')
-    if (state.fileActions === true) {
-      console.log('File actions already available.')
+    if (state[feature] === true) {
+      console.log('Update already available:', feature)
       return
     }
     if (
@@ -82,8 +82,8 @@ async function restartWhenIdle() {
         for (let i = 0; i < 45; i++) {
           await sleep(1000)
           const current = await readState()
-          if (current?.fileActions && current.connected) {
-            console.log('Updated Maestro is ready with file actions.')
+          if (current?.[feature] && current.connected) {
+            console.log('Updated Maestro is ready:', feature)
             return
           }
         }
@@ -97,7 +97,9 @@ async function restartWhenIdle() {
 }
 try {
   if (process.argv[2] === 'apply-file-actions') {
-    await restartWhenIdle()
+    await restartWhenIdle('fileActions')
+  } else if (process.argv[2] === 'apply-approvals') {
+    await restartWhenIdle('approvalPolicyAvailable')
   } else if (process.argv[2] === 'start') {
     await start()
     console.log('Maestro is running at ' + origin)

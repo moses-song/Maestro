@@ -3,6 +3,7 @@ import {
   defaults,
   ruleKeys,
   type Access,
+  type ApprovalMode,
   type Message,
   type Model,
   type Options,
@@ -42,12 +43,20 @@ function choice(input: Payload, models: Model[]): Choice {
   )
   return { agent, model: m.id, effort: input.effort }
 }
+function approvalMode(value: unknown): ApprovalMode {
+  check(value === 'manual' || value === 'delegate', '승인 방식을 확인하세요.')
+  return value
+}
 export function optionsFor(input: Payload, models: Model[]): Options {
   const lead = choice(input, models)
   check(input.access === 'read-only' || input.access === 'workspace-write', '실행 권한을 확인하세요.')
   return {
     ...lead,
     access: input.access,
+    approvalMode:
+      lead.agent === 'codex'
+        ? approvalMode(input.approvalMode === undefined ? defaults.approvalMode : input.approvalMode)
+        : undefined,
     reviewer: input.reviewer ? choice(input.reviewer, models) : undefined,
   }
 }
@@ -89,6 +98,7 @@ export function settingsFor(input: Payload): Settings {
   return {
     parallel,
     review,
+    approvalMode: approvalMode(input.approvalMode === undefined ? defaults.approvalMode : input.approvalMode),
     skill,
     checks: [...new Set(checks)],
     memoryLimit,

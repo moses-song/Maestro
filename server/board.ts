@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto'
+import { decideApproval, filesystemRegistration, type Decision } from './approvals.ts'
 import { ResultFiles } from './result-files.ts'
 import { heldMessage, isWriterConflict, resumeOrContinue, WriterBlocked } from './continuation.ts'
 import { realpathSync, statSync } from 'node:fs'
 import { isAbsolute, normalize } from 'node:path'
 import type {
   Approval,
+  ApprovalRecord,
   BoardState,
   History,
   Live,
@@ -61,7 +63,11 @@ type Run = {
   tools: boolean
   cancelling: boolean
   messages: Map<string, Message>
-  requests: Map<string, { id: RpcId; approval: Approval }>
+  requests: Map<string, { id: RpcId; approval: Approval; decision?: Decision }>
+  items: Map<string, Payload>
+  seenRequests: Set<RpcId>
+  lookups: Set<RpcId>
+  securityStop?: string
   diff: string
 }
 const dir = (value: unknown) => {
@@ -179,6 +185,7 @@ export class Board {
   snapshot(): BoardState {
     const tasks = [...this.tasks.values()].sort((a, b) => b.updated - a.updated)
     return {
+      approvalPolicyAvailable: true,
       connected: this.connected,
       connecting: false,
       error: this.error,
@@ -410,7 +417,7 @@ export class Board {
   }
 
   configure(params: Payload) {
-    this.settings = settingsFor(params)
+    this.settings = settingsFor({ approvalMode: this.settings.approvalMode, ...params })
     this.save()
     this.pump()
   }
@@ -420,9 +427,15 @@ export class Board {
     this.save()
     return cwd
   }
+  private withApproval(input: Payload, task?: Task | null) {
+    return {
+      approvalMode: task?.preferred?.approvalMode ?? task?.approvalMode ?? this.settings.approvalMode,
+      ...input,
+    }
+  }
   setOptions(input: Payload) {
     const t = this.get(input.id)
-    const opts = optionsFor(input, this.models)
+    const opts = optionsFor(this.withApproval(input, t), this.models)
     check(opts.agent === (t.agent || 'codex'), '다른 서비스로 인계할 설정은 새 업무에 적용됩니다.')
     t.preferred = opts
     this.save()
@@ -435,7 +448,7 @@ export class Board {
     )
     check(input.requestId && t.requestId === input.requestId, '다른 요청이 시작되었습니다. 다시 확인하세요.')
     check(!t.next, '이미 다음 요청이 예약되어 있습니다.')
-    const job = promptFor(input, this.models)
+    const job = promptFor(this.withApproval(input, t), this.models)
     check((t.agent || 'codex') === job.agent && !job.after, '같은 업무의 다음 요청만 예약할 수 있습니다.')
     t.preferred = optionsFor(job, this.models)
     t.next = { key: randomUUID(), job, requestedAt: Date.now() }
@@ -475,7 +488,10 @@ export class Board {
     check(this.connected, 'Codex 연결을 확인하세요.')
     const old = input.id ? this.get(input.id) : null
     const job = promptFor(
-      { access: old?.preferred?.access || old?.access || 'workspace-write', ...input },
+      {
+        access: old?.preferred?.access || old?.access || 'workspace-write',
+        ...this.withApproval(input, old),
+      },
       this.models
     )
     check(
@@ -544,6 +560,7 @@ export class Board {
       findings: undefined,
       checking: false,
       access: job.access,
+      approvalMode: job.approvalMode,
       queued: job,
       writerBlocked: undefined,
       info: '실행 대기',
@@ -571,12 +588,14 @@ export class Board {
       !t.needsInput && ['review', 'done', 'history', 'stopped'].includes(t.status),
       '현재 상태에서 처리할 수 없습니다.'
     )
-    if (done && this.runtime) {
+    if (done) {
       check(t.work?.stage !== 'before', '업무를 실행하기 전입니다. 먼저 질문에 답해주세요.')
       check(
         !t.findings?.some((f) => f.code === 'blocked' || f.code === 'question'),
         '진행이 멈춘 업무입니다. 먼저 답변하거나 작업을 다시 요청하세요.'
       )
+    }
+    if (done && this.runtime) {
       if (!t.work?.answer) return this.reviewImported(t)
       t.verified = true
       try {
@@ -734,6 +753,9 @@ export class Board {
         cancelling: false,
         messages: new Map(),
         requests: new Map(),
+        items: new Map(),
+        seenRequests: new Set(),
+        lookups: new Set(),
         diff: '',
       }
       Object.assign(task, {
@@ -890,8 +912,11 @@ export class Board {
       cwd: dir(t.cwd),
       developerInstructions: instructions,
       sandbox: job.access,
+      // Keep the RPC prompt in Maestro so that cost, privacy and threat checks
+      // run before any permission is granted. Never request a session grant.
       approvalPolicy: 'on-request',
       approvalsReviewer: 'user',
+      ...(job.approvalMode === 'delegate' ? { config: { allow_login_shell: false } } : {}),
       model: job.model,
     }
     const fresh = !t.threadId
@@ -916,6 +941,11 @@ export class Board {
     if (th.status?.type === 'active')
       throw new WriterBlocked('다른 창에서 진행 중인 작업이 있습니다. 끝난 뒤 다시 보내세요.')
     check(dir(response.cwd) === t.cwd, '작업 폴더가 일치하지 않습니다.')
+    check(
+      (response.approvalsReviewer == null || response.approvalsReviewer === 'user') &&
+        (response.approvalPolicy == null || response.approvalPolicy === 'on-request'),
+      'Codex에서 Maestro의 승인 경로를 설정할 수 없어 실행을 중단했습니다. 조직 정책을 확인하세요.'
+    )
     check(
       response.sandbox?.type === (job.access === 'read-only' ? 'readOnly' : 'workspaceWrite'),
       '요청한 실행 권한을 설정하지 못했습니다.'
@@ -1105,6 +1135,12 @@ export class Board {
       const turn = p.turn
       task.lastTurn = turn.id
       task.queued = undefined
+      run.lookups.clear()
+      run.requests.clear()
+      if (run.securityStop) {
+        task.findings = [issue('blocked', run.securityStop, '차단된 동작을 제외하고 새로 요청해 주세요.')]
+        return this.finish(run, 'review', '보안 위험 차단 · 작업 중단', true)
+      }
       if (turn.status !== 'completed') {
         return this.finish(
           run,
@@ -1116,6 +1152,11 @@ export class Board {
       void this.completed(run, last?.text || '').catch((e) => this.finish(run, 'review', errorText(e), true))
     } else if (method === 'item/started' || method === 'item/completed') {
       const item = p.item
+      if (method === 'item/completed') run.items.delete(item.id)
+      else if (tid && tid === run.turn && ['fileChange', 'commandExecution'].includes(item.type)) {
+        // Keep full structured changes while pending. Display strings are truncated.
+        if (run.items.size < 50) run.items.set(item.id, item)
+      }
       if (!['userMessage', 'agentMessage', 'reasoning', 'plan'].includes(item.type)) run.tools = true
       const m = messageOf(item, tid, p.completedAtMs || p.startedAtMs || Date.now())
       if (m && (m.text || !run.messages.has(item.id))) {
@@ -1152,54 +1193,127 @@ export class Board {
       run.tools = true
       this.notify(task.id)
     } else if (method === 'serverRequest/resolved') {
-      for (const [k, v] of run.requests) if (v.id === p.requestId) run.requests.delete(k)
-      this.requestStatus(run)
+      run.lookups.delete(p.requestId)
+      for (const [k, v] of run.requests) {
+        if (v.id !== p.requestId) continue
+        run.requests.delete(k)
+        this.requestStatus(run)
+      }
     }
   }
 
   request(id: RpcId, method: string, p: Payload) {
-    if (method === 'item/permissions/requestApproval')
-      return this.rpc.respond(id, { permissions: {}, scope: 'turn' })
-    if (method === 'mcpServer/elicitation/request')
-      return this.rpc.respond(id, { action: 'decline', content: null, _meta: null })
     const t = this.byThread.get(p.threadId)
     const run = t && this.runs.get(t.id)
-    if (!run || (run.turn && p.turnId !== run.turn)) return this.rpc.fail(id)
-    const key = randomUUID()
-    const base = { id: key, reason: p.reason || '', detail: '' }
-    let approval: Approval
-    if (method === 'item/commandExecution/requestApproval') {
-      if (!p.command && !p.networkApprovalContext?.host) return this.rpc.respond(id, { decision: 'decline' })
-      approval = {
-        ...base,
-        kind: 'command',
-        detail: [p.cwd, p.command, p.networkApprovalContext?.host].filter(Boolean).join('\n'),
-      }
-    } else if (method === 'item/fileChange/requestApproval') {
-      approval = {
-        ...base,
-        kind: 'file',
-        detail: [p.grantRoot, run.messages.get(p.itemId)?.detail || p.itemId].filter(Boolean).join('\n'),
-      }
-    } else if (method === 'item/tool/requestUserInput' && !p.questions.some((q: Payload) => q.isSecret)) {
-      approval = { ...base, kind: 'questions', questions: p.questions }
-    } else return this.rpc.fail(id)
+    if (
+      !t ||
+      !run ||
+      !run.turn ||
+      p.turnId !== run.turn ||
+      t.threadId !== p.threadId ||
+      !run.attached ||
+      run.cancelling ||
+      run.securityStop ||
+      t.checking
+    )
+      return this.rpc.fail(id)
+    if (run.seenRequests.has(id)) return
+    run.seenRequests.add(id)
     run.tools = true
-    run.requests.set(key, { id, approval })
+    if (method === 'item/tool/requestUserInput') {
+      if (
+        !Array.isArray(p.questions) ||
+        !p.questions.length ||
+        p.questions.some((q: Payload) => !q || q.isSecret)
+      )
+        return this.rpc.fail(id)
+      const key = randomUUID()
+      run.requests.set(key, {
+        id,
+        approval: { id: key, kind: 'questions', questions: p.questions, reason: '', detail: '' },
+      })
+      return this.requestStatus(run)
+    }
+    const plan = decideApproval(t, method, p, run.items.get(p.itemId))
+    if (!plan) return this.rpc.fail(id)
+    if (
+      plan.action === 'ask' &&
+      t.approvalMode === 'delegate' &&
+      plan.kind === 'plugin' &&
+      p.serverName === 'filesystem'
+    ) {
+      run.lookups.add(id)
+      void filesystemRegistration(this.rpc, p.threadId).then((registration) => {
+        if (!run.lookups.delete(id) || this.runs.get(t.id) !== run) return
+        if (run.cancelling || run.securityStop || t.checking || p.turnId !== run.turn)
+          return this.rpc.respond(id, plan.no)
+        const checked = registration && decideApproval(t, method, p, undefined, registration)
+        this.applyDecision(run, id, p, checked || plan)
+      })
+      return
+    }
+    this.applyDecision(run, id, p, plan)
+  }
+  private record(run: Run, plan: Decision, result: ApprovalRecord['result']) {
+    const entry = { at: Date.now(), kind: plan.kind, result, reason: plan.risk }
+    // Store only fixed explanations, never command arguments, credentials or plugin payloads.
+    run.task.approvalLog = [entry, ...(run.task.approvalLog || [])].slice(0, 20)
+  }
+  private applyDecision(run: Run, id: RpcId, p: Payload, plan: Decision) {
+    if (plan.action !== 'ask') {
+      const allow = plan.action === 'allow'
+      this.record(run, plan, allow ? 'delegated' : 'blocked')
+      if (!allow) run.denied = true
+      if (plan.action === 'stop') {
+        run.securityStop = plan.risk
+        run.task.info = '보안 위험 차단 · 중단 요청 중'
+        if (run.task.next) run.task.next.paused = true
+        run.cancelling = true
+        for (const req of run.requests.values()) {
+          if (req.decision) this.rpc.respond(req.id, req.decision.no)
+          else this.rpc.fail(req.id)
+        }
+        run.requests.clear()
+        run.task.needsInput = false
+        run.task.status = 'running'
+      }
+      this.rpc.respond(id, allow ? plan.yes : plan.no)
+      if (run.securityStop) void this.interrupt(run)
+      this.save()
+      this.notify(run.task.id)
+      return
+    }
+    const key = randomUUID()
+    const reason = p.reason || p.message
+    const approval = {
+      id: key,
+      kind: plan.kind,
+      risk: plan.risk,
+      detail: plan.detail,
+      reason: typeof reason === 'string' ? reason : '',
+    }
+    run.requests.set(key, { id, approval, decision: plan })
     this.requestStatus(run)
   }
   private requestStatus(run: Run) {
     const t = run.task
     t.needsInput = run.requests.size > 0
     t.status = t.needsInput ? 'review' : 'running'
-    t.info = t.needsInput ? '사용자 응답 대기' : '응답 생성 중'
+    t.info = t.needsInput
+      ? [...run.requests.values()].some((v) => v.decision)
+        ? '직접 승인 필요'
+        : '사용자 응답 대기'
+      : '응답 생성 중'
     this.save()
     this.notify(t.id)
   }
   resolve(input: Payload) {
     const run = this.runs.get(input.id)
     const req = run?.requests.get(input.request)
-    check(run && req, '이미 처리되었거나 만료된 요청입니다.')
+    check(
+      run && req && !run.cancelling && !run.task.checking && !run.securityStop,
+      '이미 처리되었거나 만료된 요청입니다.'
+    )
     if (req.approval.kind === 'questions') {
       const answers = Object.fromEntries(
         req.approval.questions!.map((q) => [q.id, { answers: [validatedText(input.answers?.[q.id], 4000)] }])
@@ -1207,8 +1321,11 @@ export class Board {
       this.rpc.respond(req.id, { answers })
     } else {
       check(['accept', 'decline'].includes(input.decision), '허용 또는 거절을 선택하세요.')
-      if (input.decision === 'decline') run.denied = true
-      this.rpc.respond(req.id, { decision: input.decision })
+      const plan = req.decision!
+      const yes = input.decision === 'accept'
+      if (!yes) run.denied = true
+      this.rpc.respond(req.id, yes ? plan.yes : plan.no)
+      this.record(run, plan, yes ? 'accepted' : 'declined')
     }
     run.requests.delete(input.request)
     this.requestStatus(run)
