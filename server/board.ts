@@ -31,6 +31,7 @@ import {
   validatedText,
 } from './policy.ts'
 import type { Store } from './store.ts'
+import { localPath } from './wsl.ts'
 
 import { agentNames, defaults, rules, type Assessment, type Choice, type Finding } from '../src/types.ts'
 import { assessmentPrompt, issue, parseAssessment, workerInstructions } from './assessment.ts'
@@ -72,7 +73,7 @@ type Run = {
   diff: string
 }
 const dir = (value: unknown) => {
-  const path = validatedText(value, 2000)
+  const path = localPath(validatedText(value, 2000))
   check(isAbsolute(path), '프로젝트 폴더의 전체 경로를 입력하세요.')
   try {
     const canonical = realpathSync.native(path)
