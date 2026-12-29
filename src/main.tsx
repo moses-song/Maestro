@@ -6,7 +6,7 @@ import './style.css'
 import './controls.css'
 import type { BoardState } from './types.ts'
 import { api, setAccountScope, errorOf, projectName, dt, type Report } from './common.tsx'
-import { CreateForm } from './Forms.tsx'
+import { CreateForm, RenameForm } from './Forms.tsx'
 import { AccountPanel, SettingsForm } from './Controls.tsx'
 import { Detail } from './Detail.tsx'
 import { Sidebar, Summary, TaskList, type View, type Filter } from './Dashboard.tsx'
@@ -34,7 +34,8 @@ function App() {
   const [project, setProject] = useState('')
   const [filter, setFilter] = useState<Filter>('all')
   const [search, setSearch] = useState('')
-  const [modal, setModal] = useState<'create' | 'settings' | 'memory' | 'project' | null>(null)
+  const [modal, setModal] = useState<'create' | 'settings' | 'memory' | 'project' | 'rename' | null>(null)
+  const [renaming, setRenaming] = useState('')
   const [account, showAccount] = useState(false)
   const previousScope = useRef<string | undefined>(undefined)
   const [selected, setSelected] = useState('')
@@ -181,7 +182,7 @@ function App() {
     selectTask: setSelected,
     close: () => setModal(null),
   }
-  const title = view === 'project' ? projectName(project, state.projects) : titles[view]
+  const title = view === 'project' ? projectName(project, state) : titles[view]
   return (
     <div className={`app ${compact ? 'collapsed' : ''} ${drawer ? 'drawer' : ''}`}>
       {drawer && <button className="scrim" aria-label="사이드바 닫기" onClick={() => setDrawer(false)} />}
@@ -204,6 +205,11 @@ function App() {
         showSettings={() => {
           setDrawer(false)
           setModal('settings')
+        }}
+        renameProject={(cwd) => {
+          setDrawer(false)
+          setRenaming(cwd)
+          setModal('rename')
         }}
         removeProject={removeProject}
         addProject={() => {
@@ -287,6 +293,7 @@ function App() {
       {(modal === 'settings' || modal === 'memory') && (
         <SettingsForm {...form} initial={modal === 'memory' ? 'memory' : undefined} />
       )}
+      {modal === 'rename' && <RenameForm {...form} cwd={renaming} />}
       {(modal === 'create' || modal === 'project') && (
         <CreateForm {...form} onlyProject={modal === 'project'} />
       )}

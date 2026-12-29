@@ -214,6 +214,7 @@ export type BoardState = {
   synced: number
   tasks: Task[]
   projects: string[]
+  aliases?: Record<string, string>
   home: string
   settings: Settings
   models: Model[]

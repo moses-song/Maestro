@@ -22,6 +22,7 @@ import {
   Loader,
   PanelLeftClose,
   PanelLeftOpen,
+  Pencil,
   Plus,
   Search,
   Settings2,
@@ -49,11 +50,13 @@ function ProjectMenu({
   cwd,
   name,
   disabled,
+  rename,
   remove,
 }: {
   cwd: string
   name: string
   disabled: boolean
+  rename: (cwd: string) => void
   remove: (cwd: string) => void
 }) {
   const [expanded, setOpen] = useState(false)
@@ -84,6 +87,17 @@ function ProjectMenu({
               role="menuitem"
               onClick={() => {
                 setOpen(false)
+                rename(cwd)
+              }}
+            >
+              <Pencil size={16} />
+              이름 변경
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpen(false)
                 remove(cwd)
               }}
             >
@@ -107,6 +121,7 @@ export function Sidebar({
   showAccount,
   showMemory,
   addProject,
+  renameProject,
   removeProject,
   starred,
 }: {
@@ -120,6 +135,7 @@ export function Sidebar({
   showAccount: () => void
   showMemory: () => void
   addProject: () => void
+  renameProject: (cwd: string) => void
   removeProject: (cwd: string) => void
   starred: string[]
 }) {
@@ -207,7 +223,12 @@ export function Sidebar({
       )}
       <div className="projects">
         {state.projects
-          .filter((c) => !search || c.toLowerCase().includes(search.toLowerCase()))
+          .filter((c) =>
+            [c, state.aliases?.[c]]
+              .join('\n')
+              .toLowerCase()
+              .includes((search || '').toLowerCase())
+          )
           .map((c) => {
             const n = state.tasks.filter((t) => t.cwd === c).length
             return (
@@ -218,13 +239,14 @@ export function Sidebar({
                   title={c}
                 >
                   <FolderIcon cwd={c} />
-                  <span>{projectName(c, state.projects)}</span>
+                  <span>{projectName(c, state)}</span>
                   <small>{n}</small>
                 </button>
                 <ProjectMenu
                   cwd={c}
-                  name={projectName(c, state.projects)}
+                  name={projectName(c, state)}
                   disabled={!state.connected}
+                  rename={renameProject}
                   remove={removeProject}
                 />
               </div>
@@ -394,7 +416,10 @@ export function TaskList({
   const list = tasks.filter(
     (t) =>
       (filter === 'all' || filter === t.status) &&
-      [t.title, t.cwd, t.model, t.info].join(' ').toLowerCase().includes(search.trim().toLowerCase())
+      [t.title, t.cwd, state.aliases?.[t.cwd], t.model, t.info]
+        .join(' ')
+        .toLowerCase()
+        .includes(search.trim().toLowerCase())
   )
   list.sort((a, b) =>
     order === 'old'
@@ -512,7 +537,7 @@ export function TaskList({
           </button>
           <div className="cell-project" title={t.cwd}>
             <FolderIcon cwd={t.cwd} size={16} />
-            <span>{projectName(t.cwd, state.projects)}</span>
+            <span>{projectName(t.cwd, state)}</span>
           </div>
           <div className="cell-state">
             <Badge task={t} />

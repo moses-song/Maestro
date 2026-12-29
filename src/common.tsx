@@ -40,7 +40,12 @@ export async function api<T = { ok: boolean }>(path: string, data?: unknown): Pr
 export const errorOf = (e: unknown) => (e instanceof Error ? e.message : '요청을 처리하지 못했습니다.')
 export type Report = (message: string, error?: boolean) => void
 export const folderName = (cwd: string) => cwd.split(/[\\/]/).filter(Boolean).at(-1) || cwd
-export function projectName(cwd: string, all: string[]) {
+export function projectName(
+  cwd: string,
+  { projects, aliases }: Pick<BoardState, 'projects' | 'aliases'>,
+  all = projects
+) {
+  if (aliases?.[cwd]) return aliases[cwd]
   const name = folderName(cwd)
   if (all.some((v) => v !== cwd && folderName(v) === name))
     return cwd.split(/[\\/]/).filter(Boolean).slice(-2).join(' / ')

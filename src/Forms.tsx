@@ -3,7 +3,16 @@ import { PromptEditor } from './PromptEditor.tsx'
 import { ArrowUp, FolderPlus } from 'lucide-react'
 import { Roles, Attach } from './Controls.tsx'
 import type { BoardState, Prompt } from './types.ts'
-import { api, Modal, ModelFields, pickOptions, projectName, usePending, type Report } from './common.tsx'
+import {
+  api,
+  folderName,
+  Modal,
+  ModelFields,
+  pickOptions,
+  projectName,
+  usePending,
+  type Report,
+} from './common.tsx'
 
 type FormProps = {
   account: () => void
@@ -14,6 +23,61 @@ type FormProps = {
   selectProject: (cwd: string) => void
   project: string
   selectTask: (id: string) => void
+}
+export function RenameForm({
+  state,
+  cwd,
+  report,
+  close,
+  updated,
+}: Pick<FormProps, 'state' | 'report' | 'close' | 'updated'> & { cwd: string }) {
+  const [name, setName] = useState(state.aliases?.[cwd] || '')
+  const { pending, perform, error } = usePending(report)
+  return (
+    <Modal title="프로젝트 이름 변경" onClose={close}>
+      <form
+        className="form"
+        onSubmit={(e) => {
+          e.preventDefault()
+          void perform(async () => {
+            await api('project-rename', { cwd, name })
+            await updated()
+            report(name.trim() ? '프로젝트 이름을 변경했습니다.' : '기본 폴더명으로 되돌렸습니다.')
+            close()
+          })
+        }}
+      >
+        <label className="field">
+          <span>표시 이름</span>
+          <input
+            // showModal only honors the HTML attribute, which React's autoFocus does not set.
+            ref={(el) => el?.setAttribute('autofocus', '')}
+            maxLength={60}
+            value={name}
+            placeholder={folderName(cwd)}
+            onFocus={(e) => e.target.select()}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </label>
+        <div className="field-hint">
+          Maestro에 표시되는 이름만 바뀝니다. 비워 두면 기본 폴더명을 사용합니다.
+        </div>
+        {error && (
+          <div role="alert" className="inline-error">
+            {error}
+          </div>
+        )}
+        <footer>
+          <button type="button" className="secondary" onClick={close}>
+            취소
+          </button>
+          <button className="primary" disabled={pending}>
+            저장
+          </button>
+        </footer>
+      </form>
+    </Modal>
+  )
 }
 export function CreateForm({
   state,
@@ -91,7 +155,11 @@ export function CreateForm({
             >
               {folders.map((c) => (
                 <option key={c} value={c}>
-                  {state.demo ? projectName(c, folders) : c}
+                  {state.demo
+                    ? projectName(c, state, folders)
+                    : state.aliases?.[c]
+                      ? `${state.aliases[c]} · ${c}`
+                      : c}
                 </option>
               ))}
               {!state.demo && <option value="">＋ 다른 폴더 경로 입력</option>}

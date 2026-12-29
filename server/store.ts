@@ -7,6 +7,7 @@ export interface Saved {
   settings: Settings
   projects: string[]
   hidden?: string[]
+  aliases?: Record<string, string>
   tasks: Task[]
 }
 export interface Store {

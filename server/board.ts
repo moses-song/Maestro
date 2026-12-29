@@ -118,6 +118,7 @@ export class Board {
   private unsubscribing = new Map<string, Promise<void>>()
   private projects = new Set<string>()
   private hidden = new Set<string>()
+  private aliases = new Map<string, string>()
   private settings: Settings = { parallel: 2, review: 'always', skill: true }
   private models: Model[] = []
   private syncing?: Promise<void>
@@ -152,6 +153,7 @@ export class Board {
     )
     this.projects = new Set(saved.projects)
     this.hidden = new Set(saved.hidden)
+    this.aliases = new Map(Object.entries(saved.aliases || {}))
     for (const t of saved.tasks) {
       // Recover an unsubmitted request saved by an older version without replaying it on startup.
       if (
@@ -191,6 +193,7 @@ export class Board {
       settings: this.settings,
       projects: [...this.projects],
       hidden: [...this.hidden],
+      aliases: Object.fromEntries(this.aliases),
       tasks: [...this.tasks.values()].filter((t) => t.managed || !!t.preferred),
     })
     this.notify()
@@ -226,6 +229,7 @@ export class Board {
         reports: reports?.map((r) => ({ ...r, files: [], count: r.files.length })),
       })),
       projects: this.listed(tasks),
+      aliases: Object.fromEntries(this.aliases),
       home: process.cwd(),
       settings: this.settings,
       models: this.models,
@@ -455,18 +459,31 @@ export class Board {
     this.save()
     return cwd
   }
-  // 목록에서만 숨긴다. 폴더, 업무, 대화 기록은 건드리지 않는다.
-  removeProject(cwd: unknown) {
+  // 같은 폴더를 가리키는 목록의 모든 표기. 기존 대화를 이어가면 업무 경로가 실제 경로로 바뀌므로 함께 넣는다.
+  private samePaths(cwd: unknown) {
     const listed = this.listed()
     check(typeof cwd === 'string' && listed.includes(cwd), '목록에 없는 프로젝트입니다.')
     const real = realPath(cwd)
-    for (const path of listed) {
-      if (path !== cwd && realPath(path) !== real) continue
+    return new Set([cwd, real, ...listed.filter((path) => realPath(path) === real)])
+  }
+  // 목록에서만 숨긴다. 폴더, 업무, 대화 기록은 건드리지 않는다.
+  removeProject(cwd: unknown) {
+    for (const path of this.samePaths(cwd)) {
       this.projects.delete(path)
       this.hidden.add(path)
     }
-    // 기존 대화를 이어가면 업무 경로가 실제 경로로 바뀌므로 함께 숨긴다.
-    this.hidden.add(real)
+    this.save()
+  }
+  // 표시 이름만 바꾼다. 비우면 기본 폴더명으로 돌아간다.
+  renameProject(cwd: unknown, value: unknown) {
+    const paths = this.samePaths(cwd)
+    check(typeof value === 'string', '이름을 확인하세요.')
+    const name = value.replace(/\s+/g, ' ').trim()
+    check(name.length <= 60, '이름은 60자 이내로 입력하세요.')
+    for (const path of paths) {
+      if (name) this.aliases.set(path, name)
+      else this.aliases.delete(path)
+    }
     this.save()
   }
   private unhide(cwd: string) {

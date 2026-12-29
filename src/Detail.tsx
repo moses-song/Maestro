@@ -41,7 +41,7 @@ import {
   dt,
   errorOf,
   FolderIcon,
-  folderName,
+  projectName,
   Modal,
   ModelFields,
   pickOptions,
@@ -381,7 +381,7 @@ export function Detail({
         <div className="task-head">
           <div className="task-meta">
             <FolderIcon cwd={t.cwd} />
-            <span title={t.cwd}>{folderName(t.cwd)}</span>
+            <span title={t.cwd}>{projectName(t.cwd, state)}</span>
             <Badge task={t} />
             <small>
               {author}

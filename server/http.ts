@@ -183,6 +183,9 @@ export function dashboard(host: Host, root: string) {
             break
           case '/api/project':
             return json({ cwd: board.addProject(p.cwd) })
+          case '/api/project-rename':
+            board.renameProject(p.cwd, p.name)
+            break
           case '/api/project-remove':
             board.removeProject(p.cwd)
             break
