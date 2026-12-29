@@ -123,6 +123,7 @@ export type Task = {
   continuedFrom?: { threadId: string; lastTurn: string; updatedAt: number }[]
   writerBlocked?: boolean
   discarded?: string[]
+  windows?: boolean
   status: Status
   model: string
   effort: string

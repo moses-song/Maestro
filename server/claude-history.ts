@@ -1,10 +1,10 @@
-import { randomUUID } from 'node:crypto'
-import { copyFile, mkdir, open, readFile, readdir, rename, rm, stat } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { Message } from '../src/types.ts'
 import type { Payload } from './codex.ts'
 import { messageOf, titleOf } from './policy.ts'
+import { appended, copyOnce, missing, names } from './transcripts.ts'
 import type { WindowsSide } from './wsl.ts'
 
 // active: 마지막 응답이 아직 끝나지 않은 상태. 창을 닫아 멈춘 경우와 구분할 수 없으므로 시각과 함께 판단한다.
@@ -42,7 +42,6 @@ type Entry = {
 
 const sessionFile = /^([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$/i
 const folderOf = (cwd: string) => cwd.replace(/[^a-zA-Z0-9]/g, '-')
-const missing = (e: unknown) => ['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException)?.code || '')
 const blocks = (record: Payload): Payload[] => {
   const content = record.message?.content
   if (typeof content === 'string') return [{ type: 'text', text: content }]
@@ -182,14 +181,14 @@ export class ClaudeHistory implements ClaudeSessions {
   }
   async list(projects: string[]) {
     const seen = new Set<string>()
-    await this.scan(this.root, await this.names(this.root), seen)
+    await this.scan(this.root, await names(this.root), seen)
     await this.scanWindows(projects, seen)
     for (const id of this.entries.keys()) if (!seen.has(id)) this.entries.delete(id)
     return [...this.entries.values()].filter((e) => this.visible(e)).map((e) => e.session)
   }
   private async scan(root: string, folders: string[], seen: Set<string>, windows = false) {
     for (const folder of folders) {
-      for (const name of await this.names(join(root, folder))) {
+      for (const name of await names(join(root, folder))) {
         const id = name.match(sessionFile)?.[1]
         if (!id || seen.has(id)) continue
         try {
@@ -215,7 +214,7 @@ export class ClaudeHistory implements ClaudeSessions {
         })
       )
       const root = join(home, '.claude', 'projects')
-      const folders = (await this.names(root)).filter((name) => wanted.has(name.toLowerCase()))
+      const folders = (await names(root)).filter((name) => wanted.has(name.toLowerCase()))
       await this.scan(root, folders, seen, true)
     } catch {
       for (const [id, entry] of this.entries) if (entry.session.windows) seen.add(id)
@@ -225,17 +224,7 @@ export class ClaudeHistory implements ClaudeSessions {
   async prepare(id: string, cwd: string) {
     const entry = this.entries.get(id)
     if (!entry?.session.windows) return
-    const folder = join(this.root, folderOf(cwd))
-    const target = join(folder, id + '.jsonl')
-    const temporary = join(folder, randomUUID() + '.tmp')
-    await mkdir(folder, { recursive: true, mode: 0o700 })
-    try {
-      if (await stat(target).catch(() => null)) return
-      await copyFile(entry.path, temporary)
-      await rename(temporary, target)
-    } finally {
-      await rm(temporary, { force: true })
-    }
+    await copyOnce(entry.path, join(this.root, folderOf(cwd), id + '.jsonl'))
   }
   async read(id: string) {
     const entry = this.entries.get(id)
@@ -247,15 +236,6 @@ export class ClaudeHistory implements ClaudeSessions {
       throw e
     }
   }
-  private async names(path: string) {
-    try {
-      return await readdir(path)
-    } catch (e) {
-      if (missing(e)) return []
-      throw e
-    }
-  }
-  // 기록은 뒤에 덧붙는 방식이므로 늘어난 부분만 읽는다. 끝나지 않은 마지막 줄은 다음 차례에 읽는다.
   private async update(id: string, folder: string, path: string, windows: boolean) {
     const { size, mtimeMs } = await stat(path)
     let entry = this.entries.get(id)
@@ -280,26 +260,14 @@ export class ClaudeHistory implements ClaudeSessions {
         },
       }
     }
-    const buffer = Buffer.alloc(size - entry.offset)
-    const file = await open(path, 'r')
-    let length = 0
-    try {
-      while (length < buffer.length) {
-        const { bytesRead } = await file.read(buffer, length, buffer.length - length, entry.offset + length)
-        if (!bytesRead) break
-        length += bytesRead
-      }
-    } finally {
-      await file.close()
-    }
-    const end = buffer.subarray(0, length).lastIndexOf(10) + 1
+    const { lines, offset } = await appended(path, entry.offset, size)
     entry.session = { ...entry.session }
-    for (const line of buffer.toString('utf8', 0, end).split('\n')) {
+    for (const line of lines) {
       const record = parse(line)
       if (record) this.apply(entry, record)
     }
     entry.session.title = titleOf({ name: entry.custom || entry.auto, preview: entry.first })
-    entry.offset += end
+    entry.offset = offset
     entry.modified = mtimeMs
     entry.size = size
     this.entries.set(id, entry)

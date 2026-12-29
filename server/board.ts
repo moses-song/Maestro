@@ -38,6 +38,7 @@ import { assessmentPrompt, issue, parseAssessment, workerInstructions } from './
 import { RunEvidence, commandLabel } from './verification.ts'
 import { runClaude, claudeModels, claudeAlias } from './claude.ts'
 import type { ClaudeSessions } from './claude-history.ts'
+import type { WindowsSessions } from './codex-history.ts'
 import {
   newWork,
   readReport,
@@ -53,6 +54,7 @@ export type Runtime = {
   inspect: (choice: Choice, cwd: string, prompt: string, signal: AbortSignal) => Promise<string>
   claudeRun?: typeof runClaude
   claudeSessions?: ClaudeSessions
+  windowsCodex?: WindowsSessions
 }
 type Run = {
   control: AbortController
@@ -304,7 +306,7 @@ export class Board {
 
   private async loadSessions() {
     // 한쪽 기록을 읽지 못해도 다른 쪽은 계속 갱신한다.
-    const results = await Promise.allSettled([this.loadThreads(), this.loadClaude()])
+    const results = await Promise.allSettled([this.loadThreads(), this.loadClaude(), this.loadWindowsCodex()])
     const failed = results.find((r) => r.status === 'rejected')
     if (failed) throw failed.reason
   }
@@ -396,10 +398,64 @@ export class Board {
       ...recorded.filter(({ time = 0 }) => time < began && !ranges.some(([a, b]) => time >= a && time <= b)),
       ...own,
     ].sort((a, b) => (a.time || 0) - (b.time || 0))
+    return this.page(all, cursor)
+  }
+  private page(all: Message[], cursor?: string): History {
     const end = cursor === undefined ? all.length : Number(cursor)
     check(Number.isInteger(end) && end >= 0, '이전 기록 위치를 확인할 수 없습니다.')
     const start = Math.max(0, end - 60)
     return { data: all.slice(start, end), more: start ? String(start) : null }
+  }
+
+  // 직접 추가한 프로젝트에서 Windows의 Codex로 진행한 대화를 넣는다. 이어간 뒤에는 WSL 쪽 대화가 기준이다.
+  private async loadWindowsCodex() {
+    const source = this.runtime?.codex && this.runtime.windowsCodex
+    if (!source) return
+    const continued = [...this.tasks.values()].filter((t) => t.windows && t.managed)
+    const sessions = await source.list([...this.projects, ...continued.map((t) => t.cwd)].map(sessionPath))
+    const added = new Set([...this.projects].map(sessionPath))
+    const replaced = new Set(
+      [...this.tasks.values()].flatMap((t) => (t.continuedFrom || []).map((c) => c.threadId))
+    )
+    const seen = new Set<string>()
+    for (const s of sessions) {
+      const known = this.byThread.get(s.id)
+      if (replaced.has(s.id) || (known && (!known.windows || known.managed))) continue
+      const cwd = sessionPath(s.cwd)
+      if (!added.has(cwd)) continue
+      seen.add(s.id)
+      const done = s.state === 'done'
+      const task: Task = known ?? {
+        id: s.id,
+        threadId: s.id,
+        title: s.title,
+        cwd,
+        created: s.created,
+        updated: s.updated,
+        model: s.model,
+        effort: s.effort,
+        status: 'history',
+        managed: false,
+        windows: true,
+      }
+      Object.assign(task, {
+        title: s.title,
+        cwd,
+        updated: s.updated,
+        model: s.model,
+        effort: s.effort,
+        lastTurn: s.lastTurn,
+        status: done ? 'done' : 'history',
+        info: (done ? 'Codex 응답 완료' : '외부 세션 · 실시간 상태 미확인') + ' · Windows',
+      })
+      this.remember(task)
+    }
+    for (const [key, t] of this.byThread) {
+      if (t.windows && !t.managed && !seen.has(key)) {
+        this.tasks.delete(t.id)
+        this.byThread.delete(key)
+      }
+    }
   }
 
   private async loadThreads() {
@@ -421,6 +477,8 @@ export class Board {
         // Hide unchanged originals, but keep later activity in the original thread independent.
         if (!known && t.updatedAt <= (sources.get(t.id) ?? -1)) continue
         if (known && this.runs.has(known.id)) continue
+        // 같은 대화가 WSL에도 있으면 WSL 쪽을 쓴다.
+        if (known?.windows) known.windows = undefined
         // Another client can finish a turn without changing the second-resolution timestamp.
         const watch = known?.status === 'history' && Date.now() - t.updatedAt * 1000 < 300000
         if (known && !watch && this.timestamps.get(t.id) === t.updatedAt) continue
@@ -455,7 +513,7 @@ export class Board {
       cursor = page.nextCursor
     } while (cursor)
     for (const [key, t] of this.byThread) {
-      if (t.agent !== 'claude' && !t.managed && !seen.has(key)) {
+      if (t.agent !== 'claude' && !t.windows && !t.managed && !seen.has(key)) {
         this.tasks.delete(t.id)
         this.byThread.delete(key)
         this.timestamps.delete(key)
@@ -526,6 +584,7 @@ export class Board {
     const { threadId, agent } = task
     if (agent === 'claude') return this.claudeHistory(task, cursor)
     if (!threadId) return { data: [], more: null }
+    if (task.windows) return this.page((await this.runtime?.windowsCodex?.read(threadId)) || [], cursor)
     try {
       const page = await this.rpc.call('thread/items/list', {
         threadId,
@@ -571,7 +630,7 @@ export class Board {
     this.unhide(cwd)
     this.projects.add(cwd)
     this.save()
-    if (this.runtime?.claudeSessions) void this.sync()
+    if (this.runtime) void this.sync()
     return cwd
   }
   // 같은 폴더를 가리키는 목록의 모든 표기. 기존 대화를 이어가면 업무 경로가 실제 경로로 바뀌므로 함께 넣는다.
@@ -588,7 +647,7 @@ export class Board {
       this.hidden.add(path)
     }
     this.save()
-    if (this.runtime?.claudeSessions) void this.sync()
+    if (this.runtime) void this.sync()
   }
   // 표시 이름만 바꾼다. 비우면 기본 폴더명으로 돌아간다.
   renameProject(cwd: unknown, value: unknown) {
@@ -677,11 +736,12 @@ export class Board {
       '이미 실행 또는 대기 중입니다.'
     )
     check(!old || (old.agent || 'codex') === job.agent, '기존 세션과 다른 담당자는 새 업무로 이어가세요.')
-    if (old?.agent === 'claude' && old.status === 'history' && old.threadId) {
-      const session = this.runtime?.claudeSessions?.get(old.threadId)
+    if (old?.status === 'history' && old.threadId && (old.agent === 'claude' || old.windows)) {
+      const source = old.agent === 'claude' ? this.runtime?.claudeSessions : this.runtime?.windowsCodex
+      const session = source?.get(old.threadId)
       check(
         session?.state !== 'active' || Date.now() - session.updated > 300000,
-        '다른 창에서 진행 중인 Claude Code 작업이 있습니다. 끝난 뒤 다시 보내세요.'
+        `다른 창에서 진행 중인 ${agentNames[old.agent || 'codex']} 작업이 있습니다. 끝난 뒤 다시 보내세요.`
       )
     }
     if (old?.work?.stage === 'before' && old.queued) {
@@ -1120,6 +1180,16 @@ export class Board {
     if (releasing) {
       await releasing
       if (this.runs.get(t.id) !== run) return
+      if (run.cancelling) return this.finish(run, 'stopped', '실행 전 취소됨')
+    }
+    if (t.windows) {
+      check(
+        await this.runtime?.windowsCodex?.prepare(t.threadId!),
+        'Windows의 Codex 기록을 찾지 못했습니다. 프로젝트를 다시 추가한 뒤 보내세요.'
+      )
+      if (this.runs.get(t.id) !== run) return
+      t.windows = undefined
+      this.save()
       if (run.cancelling) return this.finish(run, 'stopped', '실행 전 취소됨')
     }
     const args = {

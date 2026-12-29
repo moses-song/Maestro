@@ -21,25 +21,38 @@ export type WindowsSide = {
   toLocal(path: string): string
   toWindows(path: string): string | undefined
 }
-let home: string | undefined
-let checked = 0
-// 로그인 직후에는 Windows 명령이 실패할 수 있어 1분 뒤 다시 확인한다.
-async function windowsHome() {
-  if (home || Date.now() - checked < 60000) return home
-  checked = Date.now()
-  home = await new Promise<string | undefined>((resolve) =>
-    execFile(
-      '/mnt/c/Windows/System32/cmd.exe',
-      ['/u', '/c', 'echo %USERPROFILE%'],
-      { cwd: '/mnt/c', encoding: 'utf16le', timeout: 5000 },
-      (error, stdout) => {
-        const path = localPath(String(stdout).trim())
-        resolve(!error && path.startsWith('/mnt/') ? path : undefined)
-      }
-    )
-  )
-  return home
+// 여러 곳에서 동시에 물어도 한 번만 조회하고 같은 결과를 기다린다. 실패하면 잠시 뒤 다시 조회한다.
+export function remembered(find: () => Promise<string | undefined>, retry = 60000) {
+  let known: string | undefined
+  let pending: Promise<string | undefined> | undefined
+  let checked = -Infinity
+  return async () => {
+    if (known) return known
+    if (!pending && Date.now() - checked >= retry)
+      pending = find().then((value) => {
+        known = value
+        checked = Date.now()
+        pending = undefined
+        return value
+      })
+    return pending
+  }
 }
+// 로그인 직후에는 Windows 명령이 실패할 수 있다.
+const windowsHome = remembered(
+  () =>
+    new Promise((resolve) =>
+      execFile(
+        '/mnt/c/Windows/System32/cmd.exe',
+        ['/u', '/c', 'echo %USERPROFILE%'],
+        { cwd: '/mnt/c', encoding: 'utf16le', timeout: 5000 },
+        (error, stdout) => {
+          const path = localPath(String(stdout).trim())
+          resolve(!error && path.startsWith('/mnt/') ? path : undefined)
+        }
+      )
+    )
+)
 export const windowsSide: WindowsSide | undefined = wsl
   ? { home: windowsHome, toLocal: (path) => localPath(path), toWindows: windowsPath }
   : undefined
