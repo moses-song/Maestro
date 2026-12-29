@@ -234,7 +234,8 @@
 - 대기열은 선행 업무·폴더 충돌·동시 실행 수·메모리를 확인해 가능한 업무부터 시작합니다.
 - 외부 Codex·Claude Code 업무는 응답이 끝났으면 **완료**, 아니면 **기록**으로 표시됩니다. 외부 응답이 추가된 관리 업무는 **검토 필요**로 표시될 수 있습니다.
 - Claude Code 대화는 **프로젝트 추가**로 직접 등록한 폴더에서 시작한 것만 표시합니다. 하위 폴더에서 시작한 대화는 그 폴더를 따로 추가하세요.
-- 기록은 Maestro를 실행한 환경의 `~/.claude/projects`(`CLAUDE_CONFIG_DIR`을 지정했다면 그 안의 `projects`)에서 읽습니다. WSL에서 실행하면 WSL의 기록만 표시합니다.
+- 기록은 Maestro를 실행한 환경의 `~/.claude/projects`(`CLAUDE_CONFIG_DIR`을 지정했다면 그 안의 `projects`)에서 읽습니다. WSL에서 실행하면 추가한 프로젝트에서 Windows로 진행한 Claude Code 대화도 함께 표시합니다.
+- Windows 대화에 메시지를 보내면 WSL의 기록 폴더에 복사한 대화에서 이어집니다. Windows 원본은 바뀌지 않으며, 그 뒤 Windows에서 추가한 내용은 Maestro에 표시되지 않습니다.
 - 가져온 Claude Code 대화에 메시지를 보내면 같은 세션에서 이어집니다. 다른 창에서 응답 중이면 끝난 뒤 보내세요. Maestro의 Claude 업무는 파일 읽기·검색·수정만 할 수 있습니다.
 - Maestro에서 실행한 Claude 응답은 최근 100개 항목을 따로 보관합니다.
 

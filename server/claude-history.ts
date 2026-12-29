@@ -1,9 +1,11 @@
-import { open, readFile, readdir, stat } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { copyFile, mkdir, open, readFile, readdir, rename, rm, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { Message } from '../src/types.ts'
 import type { Payload } from './codex.ts'
 import { messageOf, titleOf } from './policy.ts'
+import type { WindowsSide } from './wsl.ts'
 
 // active: 마지막 응답이 아직 끝나지 않은 상태. 창을 닫아 멈춘 경우와 구분할 수 없으므로 시각과 함께 판단한다.
 export type ClaudeSession = {
@@ -16,9 +18,11 @@ export type ClaudeSession = {
   updated: number
   lastTurn?: string
   state: 'done' | 'active' | 'interrupted'
+  windows?: boolean
 }
 export type ClaudeSessions = {
-  list(): Promise<ClaudeSession[]>
+  list(projects: string[]): Promise<ClaudeSession[]>
+  prepare(id: string, cwd: string): Promise<void>
   get(id: string): ClaudeSession | undefined
   read(id: string): Promise<Message[] | null>
 }
@@ -84,7 +88,7 @@ const prefixed = (sign: string, text: unknown) =>
     .map((line) => sign + ' ' + line)
     .join('\n')
 
-export function claudeMessages(text: string): Message[] {
+export function claudeMessages(text: string, toLocal = (path: string) => path): Message[] {
   const messages: Message[] = []
   const calls = new Map<string, { block: Payload; message: Message | null }>()
   let turn = 'start'
@@ -139,7 +143,7 @@ export function claudeMessages(text: string): Message[] {
             id: 'edit-' + call.block.id,
             changes: [
               {
-                path: input.file_path,
+                path: toLocal(input.file_path),
                 kind: { type: name === 'Edit' ? 'update' : 'write' },
                 diff:
                   name === 'Edit'
@@ -156,13 +160,19 @@ export function claudeMessages(text: string): Message[] {
   return messages
 }
 
-// Claude Code가 남긴 기록을 읽기만 한다. 파일을 고치거나 지우지 않는다.
+// Claude Code가 남긴 기록을 읽는다. 원본 파일은 고치거나 지우지 않는다.
 export class ClaudeHistory implements ClaudeSessions {
   private root: string
   private entries = new Map<string, Entry>()
-  constructor(root = join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'projects')) {
+  private windows?: WindowsSide
+  constructor(
+    root = join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'projects'),
+    windows?: WindowsSide
+  ) {
     this.root = root
+    this.windows = windows
   }
+  private toLocal = (path: string) => this.windows?.toLocal(path) ?? path
   get(id: string) {
     const entry = this.entries.get(id)
     return entry && this.visible(entry) ? entry.session : undefined
@@ -170,31 +180,68 @@ export class ClaudeHistory implements ClaudeSessions {
   private visible(entry: Entry) {
     return !!entry.first && !!entry.session.cwd
   }
-  async list() {
+  async list(projects: string[]) {
     const seen = new Set<string>()
-    for (const folder of await this.names(this.root)) {
-      for (const name of await this.names(join(this.root, folder))) {
+    await this.scan(this.root, await this.names(this.root), seen)
+    await this.scanWindows(projects, seen)
+    for (const id of this.entries.keys()) if (!seen.has(id)) this.entries.delete(id)
+    return [...this.entries.values()].filter((e) => this.visible(e)).map((e) => e.session)
+  }
+  private async scan(root: string, folders: string[], seen: Set<string>, windows = false) {
+    for (const folder of folders) {
+      for (const name of await this.names(join(root, folder))) {
         const id = name.match(sessionFile)?.[1]
         if (!id || seen.has(id)) continue
         try {
-          await this.update(id, folder, join(this.root, folder, name))
+          await this.update(id, folder, join(root, folder, name), windows)
           seen.add(id)
         } catch (e) {
-          if (!missing(e)) {
-            // 읽지 못한 파일 하나 때문에 나머지 목록이나 이미 가져온 업무가 사라지지 않게 한다.
-            if (this.entries.has(id)) seen.add(id)
-          }
+          // 읽지 못한 파일 하나 때문에 나머지 목록이나 이미 가져온 업무가 사라지지 않게 한다.
+          if (!missing(e) && this.entries.has(id)) seen.add(id)
         }
       }
     }
-    for (const id of this.entries.keys()) if (!seen.has(id)) this.entries.delete(id)
-    return [...this.entries.values()].filter((e) => this.visible(e)).map((e) => e.session)
+  }
+  // WSL에서 Windows 파일을 읽는 속도가 느려 필요한 프로젝트의 폴더만 확인한다. 이미 이어받은 대화는 WSL 쪽을 쓴다.
+  private async scanWindows(projects: string[], seen: Set<string>) {
+    if (!this.windows || !projects.length) return
+    try {
+      const home = await this.windows.home()
+      if (!home) return
+      const wanted = new Set(
+        projects.flatMap((path) => {
+          const original = this.windows!.toWindows(path)
+          return original ? [folderOf(original).toLowerCase()] : []
+        })
+      )
+      const root = join(home, '.claude', 'projects')
+      const folders = (await this.names(root)).filter((name) => wanted.has(name.toLowerCase()))
+      await this.scan(root, folders, seen, true)
+    } catch {
+      for (const [id, entry] of this.entries) if (entry.session.windows) seen.add(id)
+    }
+  }
+  // WSL의 Claude Code는 Windows 쪽 기록을 찾지 못한다. 이어갈 때만 WSL 기록 폴더에 복사하고 원본은 그대로 둔다.
+  async prepare(id: string, cwd: string) {
+    const entry = this.entries.get(id)
+    if (!entry?.session.windows) return
+    const folder = join(this.root, folderOf(cwd))
+    const target = join(folder, id + '.jsonl')
+    const temporary = join(folder, randomUUID() + '.tmp')
+    await mkdir(folder, { recursive: true, mode: 0o700 })
+    try {
+      if (await stat(target).catch(() => null)) return
+      await copyFile(entry.path, temporary)
+      await rename(temporary, target)
+    } finally {
+      await rm(temporary, { force: true })
+    }
   }
   async read(id: string) {
     const entry = this.entries.get(id)
     if (!entry) return null
     try {
-      return claudeMessages(await readFile(entry.path, 'utf8'))
+      return claudeMessages(await readFile(entry.path, 'utf8'), this.toLocal)
     } catch (e) {
       if (missing(e)) return null
       throw e
@@ -209,7 +256,7 @@ export class ClaudeHistory implements ClaudeSessions {
     }
   }
   // 기록은 뒤에 덧붙는 방식이므로 늘어난 부분만 읽는다. 끝나지 않은 마지막 줄은 다음 차례에 읽는다.
-  private async update(id: string, folder: string, path: string) {
+  private async update(id: string, folder: string, path: string, windows: boolean) {
     const { size, mtimeMs } = await stat(path)
     let entry = this.entries.get(id)
     if (entry?.path === path && entry.modified === mtimeMs && entry.size === size) return
@@ -220,7 +267,17 @@ export class ClaudeHistory implements ClaudeSessions {
         offset: 0,
         size: 0,
         modified: 0,
-        session: { id, cwd: '', title: '', model: '', effort: '', created: 0, updated: 0, state: 'active' },
+        session: {
+          id,
+          cwd: '',
+          title: '',
+          model: '',
+          effort: '',
+          created: 0,
+          updated: 0,
+          state: 'active',
+          windows,
+        },
       }
     }
     const buffer = Buffer.alloc(size - entry.offset)
@@ -253,8 +310,9 @@ export class ClaudeHistory implements ClaudeSessions {
     if (record.type === 'ai-title') entry.auto = String(record.aiTitle || '')
     // 작업 중 하위 폴더로 옮겨도 이어서 실행하려면 세션을 시작한 폴더가 필요하다.
     if (typeof record.cwd === 'string' && !entry.matched) {
-      entry.matched = folderOf(record.cwd) === entry.folder
-      if (entry.matched || !s.cwd) s.cwd = record.cwd
+      const cwd = this.toLocal(record.cwd)
+      entry.matched = [record.cwd, cwd].some((p) => folderOf(p).toLowerCase() === entry.folder.toLowerCase())
+      if (entry.matched || !s.cwd) s.cwd = cwd
     }
     if (record.type !== 'user' && record.type !== 'assistant') return
     const prompt = request(record)

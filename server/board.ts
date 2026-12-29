@@ -312,7 +312,8 @@ export class Board {
   private async loadClaude() {
     const source = this.claudeRunner && this.runtime?.claudeSessions
     if (!source) return
-    const sessions = await source.list()
+    const continued = [...this.tasks.values()].filter((t) => t.agent === 'claude' && t.managed)
+    const sessions = await source.list([...this.projects, ...continued.map((t) => t.cwd)].map(sessionPath))
     const discarded = new Set([...this.tasks.values()].flatMap((t) => t.discarded || []))
     const added = new Set([...this.projects].map(sessionPath))
     const seen = new Set<string>()
@@ -346,7 +347,9 @@ export class Board {
           effort: s.effort,
           lastTurn: s.lastTurn,
           status: done ? 'done' : 'history',
-          info: done ? 'Claude Code 응답 완료' : '외부 세션 · 실시간 상태 미확인',
+          info:
+            (done ? 'Claude Code 응답 완료' : '외부 세션 · 실시간 상태 미확인') +
+            (s.windows ? ' · Windows' : ''),
         })
         this.remember(task)
         continue
@@ -1070,6 +1073,11 @@ export class Board {
     if (t.agent === 'claude') {
       check(this.claudeRunner, 'Claude Code 연결을 확인하세요.')
       const resume = !!t.threadId
+      if (resume) {
+        await this.runtime?.claudeSessions?.prepare(t.threadId!, t.cwd)
+        if (this.runs.get(t.id) !== run) return
+        if (run.cancelling) return this.finish(run, 'stopped', '실행 전 취소됨')
+      }
       const threadId = t.threadId || randomUUID()
       const turnId = randomUUID()
       t.threadId = threadId

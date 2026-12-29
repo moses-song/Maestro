@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process'
 import { readdirSync } from 'node:fs'
 import { release } from 'node:os'
 import { join } from 'node:path'
@@ -9,6 +10,39 @@ export function localPath(path: string, enabled = wsl) {
   if (!enabled || !/^[a-z]:[\\/]/i.test(path)) return path
   return `/mnt/${path[0].toLowerCase()}/${path.slice(3).replaceAll('\\', '/')}`
 }
+
+// localPath의 반대 방향. Windows 드라이브 밖의 폴더에는 대응하는 경로가 없다.
+export function windowsPath(path: string) {
+  const [, drive, rest] = path.match(/^\/mnt\/([a-z])\/(.*)$/) || []
+  return drive && `${drive.toUpperCase()}:\\${rest.replaceAll('/', '\\')}`
+}
+export type WindowsSide = {
+  home(): Promise<string | undefined>
+  toLocal(path: string): string
+  toWindows(path: string): string | undefined
+}
+let home: string | undefined
+let checked = 0
+// 로그인 직후에는 Windows 명령이 실패할 수 있어 1분 뒤 다시 확인한다.
+async function windowsHome() {
+  if (home || Date.now() - checked < 60000) return home
+  checked = Date.now()
+  home = await new Promise<string | undefined>((resolve) =>
+    execFile(
+      '/mnt/c/Windows/System32/cmd.exe',
+      ['/u', '/c', 'echo %USERPROFILE%'],
+      { cwd: '/mnt/c', encoding: 'utf16le', timeout: 5000 },
+      (error, stdout) => {
+        const path = localPath(String(stdout).trim())
+        resolve(!error && path.startsWith('/mnt/') ? path : undefined)
+      }
+    )
+  )
+  return home
+}
+export const windowsSide: WindowsSide | undefined = wsl
+  ? { home: windowsHome, toLocal: (path) => localPath(path), toWindows: windowsPath }
+  : undefined
 
 // Windows 드라이브는 대소문자를 가리지 않아 realpath도 입력한 표기를 그대로 돌려준다.
 // 같은 폴더가 다른 프로젝트로 나뉘지 않도록 디스크에 있는 이름으로 맞춘다.

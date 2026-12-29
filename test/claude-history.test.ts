@@ -1,6 +1,16 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -43,6 +53,22 @@ function setup(t: TestContext) {
     writeFileSync(path, lines(records))
     return { id, path }
   }
+  // 실제 WSL 없이 확인하도록 임시 폴더를 Windows 드라이브로 본다.
+  const original = 'C:\\work\\project'
+  const home = join(base, 'windows')
+  const windowsFolder = (path: string) =>
+    join(home, '.claude', 'projects', path.replace(/[^a-zA-Z0-9]/g, '-'))
+  const windows = {
+    home: async () => home,
+    toLocal: (path: string) => (path === original ? cwd : path),
+    toWindows: (path: string) => (path === cwd ? original : undefined),
+  }
+  const addWindows = (records: object[], path = original, id: string = randomUUID()) => {
+    mkdirSync(windowsFolder(path), { recursive: true })
+    const file = join(windowsFolder(path), id + '.jsonl')
+    writeFileSync(file, lines(records))
+    return { id, path: file }
+  }
   let saved: Saved | null = null
   const runs: { cwd: string; id: string; resume: boolean }[] = []
   let answer: () => Promise<string> = async () => '이어서 완료'
@@ -59,7 +85,7 @@ function setup(t: TestContext) {
           runs.push({ cwd: dir, id: opts!.id, resume: opts!.resume })
           return answer()
         },
-        claudeSessions: new ClaudeHistory(root),
+        claudeSessions: new ClaudeHistory(root, windows),
       }
     )
     if (project) board.addProject(project)
@@ -67,7 +93,18 @@ function setup(t: TestContext) {
     board.configure({ ...board.configuration, review: 'always' })
     return board
   }
-  return { cwd, root, add, start, runs, stored: () => saved, respond: (f: typeof answer) => (answer = f) }
+  return {
+    cwd,
+    root,
+    folder,
+    original,
+    add,
+    addWindows,
+    start,
+    runs,
+    stored: () => saved,
+    respond: (f: typeof answer) => (answer = f),
+  }
 }
 const send = (id: string) => ({
   id,
@@ -236,11 +273,66 @@ test('sessions without a request are skipped and long histories load in pages', 
   assert.equal(first.data[0].text, '질문 0')
 })
 test('a missing history folder leaves the board connected', async () => {
-  assert.deepEqual(await new ClaudeHistory(join(tmpdir(), randomUUID())).list(), [])
+  assert.deepEqual(await new ClaudeHistory(join(tmpdir(), randomUUID())).list([]), [])
 })
 test('folder names follow the case on disk', { skip: process.platform === 'win32' }, (t) => {
   const { cwd } = setup(t)
   assert.equal(diskCase(cwd.replace(/project$/, 'PROJECT'), true), cwd)
   assert.equal(diskCase(cwd, true), cwd)
   assert.equal(diskCase(cwd + '/none', true), cwd + '/none')
+})
+test('Windows conversations of an added project appear and continue from a copy', async (t) => {
+  const s = setup(t)
+  const first = s.addWindows([
+    ask('윈도우 질문', old, s.original),
+    reply(
+      [{ type: 'tool_use', id: 'w', name: 'Write', input: { file_path: s.original, content: 'x' } }],
+      old + 1,
+      'tool_use'
+    ),
+    {
+      type: 'user',
+      uuid: 'r',
+      timestamp: at(old + 2),
+      message: { content: [{ type: 'tool_result', tool_use_id: 'w', content: 'ok' }] },
+    },
+    reply(text('윈도우 답'), old + 3),
+  ])
+  s.addWindows([ask('다른 폴더', old, 'C:\\other'), reply(text('답'), old + 1)], 'C:\\other')
+  const before = readFileSync(first.path, 'utf8')
+  const board = await s.start()
+  const [task, ...rest] = board.snapshot().tasks
+  assert.deepEqual(
+    [task.id, task.cwd, task.info, rest],
+    [first.id, s.cwd, 'Claude Code 응답 완료 · Windows', []]
+  )
+  assert.deepEqual((await board.history(first.id)).data.find((m) => m.role === 'change')?.paths, [s.cwd])
+  const copy = join(s.folder, first.id + '.jsonl')
+  assert.equal(existsSync(copy), false)
+
+  s.respond(async () => {
+    assert.equal(readFileSync(copy, 'utf8'), before)
+    return '이어서 완료'
+  })
+  board.enqueue(send(first.id))
+  board.removeProject(s.cwd)
+  for (let i = 0; i < 100 && ['waiting', 'running'].includes(board.get(first.id).status); i++)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.deepEqual(s.runs, [{ cwd: s.cwd, id: first.id, resume: true }])
+  assert.equal(board.get(first.id).status, 'review')
+  assert.equal(readFileSync(first.path, 'utf8'), before)
+  await board.sync()
+  assert.equal(board.snapshot().tasks.length, 1)
+  assert.equal((await board.history(first.id)).data[0].text, '윈도우 질문')
+})
+test('a copied conversation is listed once and keeps the WSL side', async (t) => {
+  const s = setup(t)
+  const { id, path } = s.addWindows([ask('질문', old, s.original), reply(text('답'), old + 1)])
+  const board = await s.start()
+  copyFileSync(path, join(s.folder, id + '.jsonl'))
+  await board.sync()
+  assert.deepEqual(
+    board.snapshot().tasks.map((x) => [x.id, x.cwd, x.info]),
+    [[id, s.cwd, 'Claude Code 응답 완료']]
+  )
 })
