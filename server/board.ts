@@ -308,18 +308,20 @@ export class Board {
     const failed = results.find((r) => r.status === 'rejected')
     if (failed) throw failed.reason
   }
-  // Maestro 밖에서 진행한 Claude Code 대화를 Codex 대화와 같은 방식으로 업무에 넣는다.
+  // 직접 추가한 프로젝트에서 진행한 Claude Code 대화만 업무에 넣는다. Maestro에서 이어간 업무는 계속 갱신한다.
   private async loadClaude() {
     const source = this.claudeRunner && this.runtime?.claudeSessions
     if (!source) return
     const sessions = await source.list()
     const discarded = new Set([...this.tasks.values()].flatMap((t) => t.discarded || []))
+    const added = new Set([...this.projects].map(sessionPath))
     const seen = new Set<string>()
     let changed = false
     for (const s of sessions) {
       if (discarded.has(s.id)) continue
-      seen.add(s.id)
       const known = this.byThread.get(s.id)
+      if (!known?.managed && !added.has(sessionPath(s.cwd))) continue
+      seen.add(s.id)
       if (known && (this.runs.has(known.id) || known.status === 'waiting')) continue
       if (!known?.managed) {
         const done = s.state === 'done'
@@ -566,6 +568,7 @@ export class Board {
     this.unhide(cwd)
     this.projects.add(cwd)
     this.save()
+    if (this.runtime?.claudeSessions) void this.sync()
     return cwd
   }
   // 같은 폴더를 가리키는 목록의 모든 표기. 기존 대화를 이어가면 업무 경로가 실제 경로로 바뀌므로 함께 넣는다.
@@ -582,6 +585,7 @@ export class Board {
       this.hidden.add(path)
     }
     this.save()
+    if (this.runtime?.claudeSessions) void this.sync()
   }
   // 표시 이름만 바꾼다. 비우면 기본 폴더명으로 돌아간다.
   renameProject(cwd: unknown, value: unknown) {

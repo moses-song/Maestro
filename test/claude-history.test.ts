@@ -46,7 +46,7 @@ function setup(t: TestContext) {
   let saved: Saved | null = null
   const runs: { cwd: string; id: string; resume: boolean }[] = []
   let answer: () => Promise<string> = async () => '이어서 완료'
-  const start = async () => {
+  const start = async (project: string | null = cwd) => {
     const board = new Board(
       fake().rpc,
       { load: () => saved, write: (s) => void (saved = structuredClone(s)) },
@@ -62,6 +62,7 @@ function setup(t: TestContext) {
         claudeSessions: new ClaudeHistory(root),
       }
     )
+    if (project) board.addProject(project)
     await board.connect()
     board.configure({ ...board.configuration, review: 'always' })
     return board
@@ -127,6 +128,35 @@ test('an outside Claude conversation becomes a task and continues in the same se
   const restarted = await s.start()
   assert.equal(restarted.snapshot().tasks.length, 1)
   assert.equal(restarted.get(id).status, board.get(id).status)
+})
+test('only conversations from added projects are imported, and continued tasks stay after removal', async (t) => {
+  const s = setup(t)
+  const records = (cwd: string) => [ask('질문', old, cwd), reply(text('답'), old + 1)]
+  const { id } = s.add(records(s.cwd))
+  const other = s.add(records(s.cwd))
+  s.add(records(join(s.cwd, 'sub')))
+  const board = await s.start(null)
+  assert.deepEqual([board.snapshot().tasks, board.snapshot().projects], [[], []])
+  board.addProject(s.cwd)
+  await board.sync()
+  assert.deepEqual(
+    board
+      .snapshot()
+      .tasks.map((x) => x.id)
+      .sort(),
+    [id, other.id].sort()
+  )
+  assert.deepEqual(board.snapshot().projects, [s.cwd])
+  board.enqueue(send(id))
+  await flush()
+  await flush()
+  board.removeProject(s.cwd)
+  await board.sync()
+  assert.deepEqual(
+    board.snapshot().tasks.map((x) => x.id),
+    [id]
+  )
+  assert.deepEqual(board.snapshot().projects, [])
 })
 test('appended records update the task, including a line that was only half written', async (t) => {
   const s = setup(t)
