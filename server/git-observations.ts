@@ -1,5 +1,6 @@
 import { stripVTControlCharacters } from 'node:util'
 import type { CommandEvidence } from '../src/review-evidence.ts'
+import { worktreeObservation } from './git-worktree.ts'
 
 // Parse only a standalone read, never agent prose, a command pipeline that
 // can replace the result, or a JSON fragment embedded in arbitrary logs.
@@ -7,19 +8,22 @@ const hash = /^[a-f0-9]{40}$/i
 const version = /^v\d{1,6}\.\d{1,6}\.\d{1,6}$/
 const repo = /^[\w.-]{1,100}\/[\w.-]{1,100}$/
 type Operation = 'refs' | 'commit' | 'release' | 'ci' | 'history'
-function readCommand(
-  raw: string
-): { operation: Operation; target?: string; repository?: string; tip?: string } | undefined {
+function unwrapCommand(raw: string) {
   if (raw.length > 4096) return
   const shell =
     /^(?:"[A-Za-z]:[\\/][^";|\r\n]*[\\/](?:pwsh|powershell)\.exe"|(?:[A-Za-z]:[\\/][\w.\\/-]*[\\/])?(?:pwsh|powershell)(?:\.exe)?)\s+(?:(?:-NoProfile|-NonInteractive)\s+)*-Command\s+([\s\S]+)$/i.exec(
       raw.trim()
     )
   let cmd = (shell?.[1] || raw).trim()
-  if (shell && /^(['"]).*\1$/.test(cmd)) cmd = cmd.slice(1, -1)
-  const posix = /^(?:\/(?:usr\/)?bin\/)?(?:bash|zsh|sh) -l?c (['"])(.*)\1$/.exec(cmd)
+  if (shell && /^(['"])[\s\S]*\1$/.test(cmd)) cmd = cmd.slice(1, -1)
+  const posix = /^(?:\/(?:usr\/)?bin\/)?(?:bash|zsh|sh) -l?c (['"])([\s\S]*)\1$/.exec(cmd)
   if (posix) cmd = posix[2]
   if (shell) cmd = cmd.replaceAll('\\"', '"')
+  return cmd
+}
+function readCommand(
+  cmd: string
+): { operation: Operation; target?: string; repository?: string; tip?: string } | undefined {
   if (cmd.length > 1500 || /[\r\n;&<>$\x60]/.test(cmd)) return
   const history = /^git(?:\.exe)? merge-base --is-ancestor ([a-f0-9]{40}) ([a-f0-9]{40})$/i.exec(cmd)
   if (history)
@@ -59,9 +63,14 @@ export function gitObservation(
   raw: string,
   output: string,
   ok: boolean,
-  exitCode?: number
+  exitCode?: number,
+  truncated = false
 ): Partial<CommandEvidence> | undefined {
-  const read = readCommand(raw)
+  const cmd = unwrapCommand(raw)
+  if (!cmd) return
+  const local = worktreeObservation(cmd, output, ok, exitCode, truncated)
+  if (local) return local
+  const read = readCommand(cmd)
   if (!read) return
   const { operation, target, repository } = read
   const command = names[operation]

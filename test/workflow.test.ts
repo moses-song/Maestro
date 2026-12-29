@@ -546,6 +546,103 @@ test('the reviewer receives actual current-turn change metadata, approval decisi
   await flush()
   assert.equal(JSON.parse(prompts[3].split('\n').at(-1)!).previousEvidence, undefined)
 })
+test('steps 3 and 4 reach the reviewer, board, and report even when the display command is clipped', async (ctx) => {
+  const prompts: string[] = []
+  const { cwd, board } = await fixture(ctx, {
+    inspect: async (choice, _, prompt) => {
+      assert.equal(choice.agent, 'claude')
+      prompts.push(prompt)
+      return JSON.stringify({
+        ...JSON.parse(clear),
+        verification: [
+          {
+            criterion: 'pull 실행 및 충돌 확인',
+            proof: prompts.length === 1 ? 'pull' : 'general',
+            target: 'main',
+            state: prompts.length === 1 ? 'planned' : 'unverified',
+            evidence: '',
+          },
+        ],
+      })
+    },
+  })
+  const id = board.enqueue({
+    ...job,
+    cwd,
+    access: 'workspace-write',
+    reviewer: { agent: 'claude', model: 'sonnet', effort: 'high' },
+  })
+  await flush()
+  const t = board.get(id)
+  let step = 0
+  const action = (command: string, aggregatedOutput: string) =>
+    board.event('item/completed', {
+      threadId: t.threadId,
+      turnId: t.lastTurn,
+      item: {
+        type: 'commandExecution',
+        id: 'a' + ++step,
+        status: 'completed',
+        exitCode: 0,
+        cwd,
+        command: '"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -NoProfile -Command \'' + command + "'",
+        aggregatedOutput,
+      },
+    })
+  action('git status --short --branch', '## main')
+  action('git rev-parse HEAD', 'a'.repeat(40))
+  action(
+    'git pull --ff-only --no-rebase --autostash --no-tags origin refs/heads/main:refs/heads/main',
+    'From https://PRIVATE_REMOTE\nUpdating aaaaaaa..bbbbbbb\nFast-forward\n 32 files changed, 2157 insertions(+), 136 deletions(-)\nApplied autostash.'
+  )
+  action(
+    [
+      'git status --short --branch',
+      'git rev-parse HEAD main origin/main FETCH_HEAD',
+      'git rev-list --count aaaaaaa..HEAD',
+      'git ls-files --unmerged',
+      'git hash-object -- PRIVATE_PATH' + 'x'.repeat(380),
+      'git diff --shortstat HEAD',
+      'git diff --shortstat aaaaaaa ' + 'c'.repeat(40),
+      'git diff --cached --exit-code --stat',
+    ].join('\n'),
+    '## release/0.2.7\r\n M PRIVATE_LOCAL\r\n?? PRIVATE_NEW\r\n' +
+      ('b'.repeat(40) + '\r\n').repeat(4) +
+      '13\r\n' +
+      'c'.repeat(40) +
+      '\r\n 18 files changed'
+  )
+  complete(board, id, 'pull 후 상태 조회')
+  await flush()
+  assert.equal(prompts.length, 2)
+  const after = JSON.parse(prompts[1].split('\n').at(-1)!)
+  const [pull, status] = after.activity.checks.slice(-2)
+  assert.equal(pull.step, 3)
+  assert.match(
+    pull.command,
+    /^git pull --ff-only --no-rebase --autostash --no-tags origin refs\/heads\/main:refs\/heads\/main$/
+  )
+  assert.deepEqual(pull.update, { result: 'fast-forward', from: 'aaaaaaa', to: 'bbbbbbb', filesChanged: 32 })
+  assert.equal(status.step, 4)
+  assert.equal(status.combined, true)
+  assert.equal(status.localRefs.HEAD, 'b'.repeat(40))
+  assert.deepEqual(status.range, { revisions: 'aaaaaaa..HEAD', commits: 13 })
+  assert.deepEqual(status.status, {
+    branch: 'release/0.2.7',
+    state: 'changes',
+    codes: { ' M': 1, '??': 1 },
+    conflicts: 0,
+  })
+  assert.equal(after.pullCheck.state, 'passed')
+  assert.equal(t.status, 'done')
+  const saved = board.snapshot().tasks.find((task) => task.id === id)!.work!
+  assert.equal(saved.verification?.[0].state, 'passed')
+  assert.deepEqual(saved.reviewEvidence?.checks[2].update, pull.update)
+  const report = readFileSync(t.reports![0].path, 'utf8')
+  assert.match(report, /#3 git pull.*Fast-forward.*변경 파일 32개/)
+  assert.match(report, /#4 git status --short --branch.*미해결 충돌 0건/)
+  assert.doesNotMatch(report + prompts[1] + JSON.stringify(saved), /PRIVATE_/)
+})
 test('release proof cannot be downgraded by the reviewer or borrowed from a previous turn', async (ctx) => {
   let i = 0
   const { board, cwd } = await fixture(ctx, {

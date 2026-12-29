@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { Board } from '../server/board.ts'
 import { WindowsCodexHistory, codexMessages } from '../server/codex-history.ts'
@@ -55,7 +55,8 @@ function setup(t: TestContext) {
   }
   const windows = {
     home: async () => home,
-    toLocal: (path: string) => path.replace(original, cwd).replaceAll('\\', '/'),
+    // Use the same host path representation as the temporary project.
+    toLocal: (path: string) => path.replace(original, () => cwd).replaceAll('\\', sep),
     toWindows: () => original,
   }
   let saved: Saved | null = null

@@ -42,7 +42,7 @@ export const verificationLabels = {
   unverified: '확인 자료 부족',
 } as const
 export type Verification = {
-  proof?: 'general' | 'merge' | 'release' | 'ci'
+  proof?: 'general' | 'pull' | 'merge' | 'release' | 'ci'
   target?: string
   criterion: string
   state: keyof typeof verificationLabels
@@ -210,6 +210,7 @@ export type MemoryInfo = {
 export type BoardState = {
   reviewTransferAvailable?: boolean
   reviewEvidenceAvailable?: boolean
+  gitReviewAvailable?: boolean
   approvalPolicyAvailable?: boolean
   desktop?: boolean
   demo?: boolean

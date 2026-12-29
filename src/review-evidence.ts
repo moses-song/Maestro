@@ -22,6 +22,21 @@ export type CommandEvidence = {
   command: string
   outcome: string
   counts: string[]
+  update?: {
+    result: 'fast-forward' | 'up-to-date' | 'merged' | 'rebased' | 'conflict' | 'failed' | 'unknown'
+    from?: string
+    to?: string
+    filesChanged?: number
+  }
+  status?: {
+    state: 'clean' | 'changes' | 'conflict' | 'unknown'
+    branch?: string
+    codes?: Record<string, number>
+    conflicts?: number
+  }
+  localRefs?: Record<string, string>
+  range?: { revisions: string; commits: number }
+  combined?: boolean
   query?: string
   ancestor?: { commit: string; tip: string; included: boolean }
   remoteRefs?: string[]
@@ -55,6 +70,46 @@ function displayCount(count: string) {
   const [key, value] = count.split(' ')
   return countLabels[key]?.length ? countLabels[key] + ' ' + value : count
 }
+const updates = {
+  'fast-forward': 'Fast-forward',
+  'up-to-date': 'Already up to date',
+  merged: '병합 완료',
+  rebased: '리베이스 완료',
+  conflict: '충돌 발생',
+  failed: '실행 실패',
+  unknown: '갱신 결과 미확인',
+}
+const statuses = {
+  clean: '작업 트리 깨끗함',
+  changes: '로컬 변경 있음',
+  conflict: '미해결 충돌 있음',
+  unknown: '상태 미확인',
+}
+
+export function gitDetails(c: CommandEvidence) {
+  const { update, status } = c
+  return [
+    update && updates[update.result],
+    update?.from && update.to && update.from + ' → ' + update.to,
+    update?.filesChanged != null && '변경 파일 ' + update.filesChanged + '개',
+    status?.branch && '## ' + status.branch,
+    status && statuses[status.state],
+    status?.codes &&
+      Object.entries(status.codes)
+        .map(([code, n]) => code.replaceAll(' ', '·') + ' ' + n + '건')
+        .join(', '),
+    status?.conflicts != null && '미해결 충돌 ' + status.conflicts + '건',
+    c.localRefs &&
+      Object.entries(c.localRefs)
+        .map(([name, sha]) => name + ' ' + sha.slice(0, 12))
+        .join(', '),
+    c.range && c.range.revisions + ' 커밋 ' + c.range.commits + '개',
+    c.combined && '복합 조회에서 추출',
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
+
 export function evidenceLines(record: ReviewEvidence) {
   const approvals = { accepted: '직접 승인', declined: '직접 거절', delegated: '대리 승인', blocked: '차단' }
   const states = { present: '파일 있음', absent: '파일 없음', unknown: '존재 미확인' }
@@ -75,6 +130,7 @@ export function evidenceLines(record: ReviewEvidence) {
           .replace('cancelled', '취소')
           .replace('exit ', '종료 코드 ') || '종료 상태 미확인',
         c.counts.map(displayCount).join(', '),
+        gitDetails(c),
         c.remoteRefs?.join(', '),
         c.ancestor &&
           c.ancestor.commit +

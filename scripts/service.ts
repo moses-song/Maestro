@@ -47,12 +47,14 @@ async function start() {
   throw new Error('Could not start Maestro. Check .local/maestro.log')
 }
 async function restartWhenIdle(
-  feature: 'fileActions' | 'approvalPolicyAvailable' | 'reviewEvidenceAvailable'
+  feature: 'fileActions' | 'approvalPolicyAvailable' | 'reviewEvidenceAvailable' | 'gitReviewAvailable'
 ) {
   const original = await readState()
   if (!original || !original.scope || !original.connected || resolve(original.home) !== base)
     throw new Error('The dashboard in this workspace is not ready.')
-  const deadline = Date.now() + (feature === 'reviewEvidenceAvailable' ? 360 : 30) * 60_000
+  const deadline =
+    Date.now() +
+    (feature === 'reviewEvidenceAvailable' || feature === 'gitReviewAvailable' ? 360 : 30) * 60_000
   console.log('Waiting for this dashboard to finish its work.')
   while (Date.now() < deadline) {
     const state = await readState()
@@ -84,7 +86,8 @@ async function restartWhenIdle(
         for (let i = 0; i < 45; i++) {
           await sleep(1000)
           const current = await readState()
-          if (current?.[feature] && current.connected) {
+          if (current?.[feature] && current.connected && current.scope === original.scope) {
+            console.log('Maestro 서버가 자동으로 재시작되었습니다.', new Date().toISOString())
             console.log('Updated Maestro is ready:', feature)
             return
           }
@@ -98,7 +101,9 @@ async function restartWhenIdle(
   console.log('Dashboard stayed busy. No running work was interrupted.')
 }
 try {
-  if (process.argv[2] === 'apply-file-actions') {
+  if (process.argv[2] === 'apply-git-review') {
+    await restartWhenIdle('gitReviewAvailable')
+  } else if (process.argv[2] === 'apply-file-actions') {
     await restartWhenIdle('fileActions')
   } else if (process.argv[2] === 'apply-approvals') {
     await restartWhenIdle('approvalPolicyAvailable')
