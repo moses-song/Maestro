@@ -5,7 +5,7 @@
 ## macOS · Linux · Windows
 
 1. [소스 ZIP](https://github.com/moses-song/Maestro/archive/refs/heads/main.zip)을 모두 풉니다.
-2. [Node.js 24 이상과 npm](https://nodejs.org/en/download)을 준비합니다. 최신 24.x 패치 버전을 권장합니다.
+2. [Node.js 24.24.0 이상과 npm](https://nodejs.org/en/download)을 준비합니다. 이전 24.x에는 Windows에서 한글 경로를 지울 때 Node가 종료되는 버전이 있습니다.
 3. 프로젝트 폴더에서 아래 명령 중 하나를 실행합니다. 처음에는 패키지 설치와 빌드에 인터넷 연결이 필요합니다.
 4. 터미널에 주소가 표시되면 해당 주소를 브라우저에 붙여넣으세요.
 
