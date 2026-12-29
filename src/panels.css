@@ -24,6 +24,35 @@
   color: var(--tint);
   font-weight: 620;
 }
+.hidden-list {
+  display: grid;
+  gap: 12px;
+  padding: 18px 28px 26px;
+  max-height: 70dvh;
+  overflow: auto;
+}
+.hidden-list > p {
+  color: var(--muted);
+  font-size: 13px;
+}
+.hidden-list > div:not(.inline-error) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+}
+.hidden-list span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hidden-list small {
+  display: block;
+  color: var(--muted);
+}
+.hidden-list .secondary {
+  padding: 6px 12px;
+}
 .tool-row .guide-btn {
   margin-left: -6px;
   color: #8f9cb4;

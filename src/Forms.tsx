@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { PromptEditor } from './PromptEditor.tsx'
 import { ArrowUp, FolderPlus } from 'lucide-react'
 import { Roles, Attach } from './Controls.tsx'
-import type { BoardState, Prompt } from './types.ts'
+import type { BoardState, Prompt, Task } from './types.ts'
 import {
   api,
   dialogFocus,
@@ -76,6 +76,104 @@ export function RenameForm({
           </button>
         </footer>
       </form>
+    </Modal>
+  )
+}
+export function RenameTaskForm({
+  task,
+  report,
+  close,
+  updated,
+}: Pick<FormProps, 'report' | 'close' | 'updated'> & { task: Task }) {
+  const original = task.originalTitle || task.title
+  const [name, setName] = useState(task.title)
+  const { pending, perform, error } = usePending(report)
+  return (
+    <Modal title="업무 이름 변경" onClose={close}>
+      <form
+        className="form"
+        onSubmit={(e) => {
+          e.preventDefault()
+          void perform(async () => {
+            await api('task-rename', { id: task.id, name })
+            await updated()
+            report(name.trim() ? '업무 이름을 변경했습니다.' : '원래 이름으로 되돌렸습니다.')
+            close()
+          })
+        }}
+      >
+        <label className="field">
+          <span>표시 이름</span>
+          <input
+            ref={dialogFocus}
+            maxLength={120}
+            value={name}
+            placeholder={original}
+            onFocus={(e) => e.target.select()}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </label>
+        <div className="field-hint">
+          Maestro에 표시되는 이름만 바뀝니다. 비워 두면 원래 이름을 사용합니다.
+        </div>
+        {error && (
+          <div role="alert" className="inline-error">
+            {error}
+          </div>
+        )}
+        <footer>
+          <button type="button" className="secondary" onClick={close}>
+            취소
+          </button>
+          <button className="primary" disabled={pending}>
+            저장
+          </button>
+        </footer>
+      </form>
+    </Modal>
+  )
+}
+export function HiddenTasks({
+  state,
+  report,
+  close,
+  updated,
+}: Pick<FormProps, 'state' | 'report' | 'close' | 'updated'>) {
+  const { pending, perform, error } = usePending(report)
+  const tasks = state.hiddenTasks || []
+  return (
+    <Modal title="숨긴 업무" onClose={close}>
+      <div className="hidden-list">
+        <p>목록에서 제거한 업무입니다. 업무 내용과 원본 대화는 그대로 있습니다.</p>
+        {tasks.map((t) => (
+          <div key={t.id}>
+            <span title={t.title}>
+              {t.title}
+              <small>{projectName(t.cwd, state)}</small>
+            </span>
+            <button
+              type="button"
+              className="secondary"
+              aria-label={t.title + ' 복원'}
+              disabled={pending || !state.connected}
+              onClick={() =>
+                void perform(async () => {
+                  await api('task-restore', { id: t.id })
+                  await updated()
+                })
+              }
+            >
+              복원
+            </button>
+          </div>
+        ))}
+        {!tasks.length && <p>숨긴 업무가 없습니다.</p>}
+        {error && (
+          <div role="alert" className="inline-error">
+            {error}
+          </div>
+        )}
+      </div>
     </Modal>
   )
 }

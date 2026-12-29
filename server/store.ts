@@ -8,6 +8,8 @@ export interface Saved {
   projects: string[]
   hidden?: string[]
   aliases?: Record<string, string>
+  taskAliases?: Record<string, string>
+  hiddenTasks?: string[]
   tasks: Task[]
 }
 export interface Store {

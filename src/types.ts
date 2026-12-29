@@ -152,6 +152,8 @@ export type Task = {
   reports?: ReportFile[]
   messages?: Message[]
   checking?: boolean
+  // 화면에 보낼 때만 채운다. 별칭을 쓰는 업무의 원래 이름.
+  originalTitle?: string
 }
 export const approvalKinds = {
   command: '명령 실행',
@@ -217,6 +219,7 @@ export type BoardState = {
   error: string
   synced: number
   tasks: Task[]
+  hiddenTasks?: { id: string; title: string; cwd: string; updated: number }[]
   projects: string[]
   aliases?: Record<string, string>
   home: string

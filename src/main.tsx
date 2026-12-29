@@ -6,7 +6,7 @@ import './style.css'
 import './controls.css'
 import type { BoardState } from './types.ts'
 import { api, setAccountScope, errorOf, projectName, dt, type Report } from './common.tsx'
-import { CreateForm, RenameForm } from './Forms.tsx'
+import { CreateForm, HiddenTasks, RenameForm, RenameTaskForm } from './Forms.tsx'
 import { AccountPanel, SettingsForm } from './Controls.tsx'
 import { Detail } from './Detail.tsx'
 import { Sidebar, Summary, TaskList, type View, type Filter } from './Dashboard.tsx'
@@ -34,7 +34,9 @@ function App() {
   const [project, setProject] = useState('')
   const [filter, setFilter] = useState<Filter>('all')
   const [search, setSearch] = useState('')
-  const [modal, setModal] = useState<'create' | 'settings' | 'memory' | 'project' | 'rename' | null>(null)
+  const [modal, setModal] = useState<
+    'create' | 'settings' | 'memory' | 'project' | 'rename' | 'rename-task' | 'hidden' | null
+  >(null)
   const [renaming, setRenaming] = useState('')
   const [account, showAccount] = useState(false)
   const previousScope = useRef<string | undefined>(undefined)
@@ -161,6 +163,15 @@ function App() {
       report(errorOf(e), true)
     }
   }
+  const removeTask = async (id: string) => {
+    try {
+      await api('task-remove', { id })
+      await updated()
+      report('목록에서 제거했습니다. 숨긴 업무에서 복원할 수 있습니다.')
+    } catch (e) {
+      report(errorOf(e), true)
+    }
+  }
   const toggle = (id: string) => {
     const list = starred.includes(id) ? starred.filter((item) => item !== id) : [...starred, id]
     localStorage.setItem('maestro-stars', JSON.stringify(list))
@@ -172,6 +183,7 @@ function App() {
       (view === 'project' ? t.cwd === project : view === 'stars' ? starred.includes(t.id) : t.status === view)
   )
   const t = state.tasks.find((v) => v.id === selected)
+  const renamed = modal === 'rename-task' ? state.tasks.find((v) => v.id === renaming) : undefined
   const form = {
     state,
     account: () => showAccount(true),
@@ -287,6 +299,12 @@ function App() {
             {...{ tasks, state, filter, search, setSearch, starred, toggle, view }}
             onFilter={setFilter}
             open={setSelected}
+            rename={(id) => {
+              setRenaming(id)
+              setModal('rename-task')
+            }}
+            remove={(id) => void removeTask(id)}
+            showHidden={() => setModal('hidden')}
           />
         </div>
       </main>
@@ -294,6 +312,8 @@ function App() {
         <SettingsForm {...form} initial={modal === 'memory' ? 'memory' : undefined} />
       )}
       {modal === 'rename' && <RenameForm {...form} cwd={renaming} />}
+      {renamed && <RenameTaskForm {...{ report, updated }} task={renamed} close={form.close} />}
+      {modal === 'hidden' && <HiddenTasks {...{ state, report, updated }} close={form.close} />}
       {(modal === 'create' || modal === 'project') && (
         <CreateForm {...form} onlyProject={modal === 'project'} />
       )}

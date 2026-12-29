@@ -189,6 +189,15 @@ export function dashboard(host: Host, root: string) {
           case '/api/project-remove':
             board.removeProject(p.cwd)
             break
+          case '/api/task-rename':
+            board.renameTask(p.id, p.name)
+            break
+          case '/api/task-remove':
+            board.removeTask(p.id)
+            break
+          case '/api/task-restore':
+            board.restoreTask(p.id)
+            break
           case '/api/send':
             return json({ id: board.enqueue(p) })
           case '/api/retry-writer':

@@ -60,6 +60,8 @@ function accountStore(key: string, claudeKey?: string): Store {
         projects: saved?.projects || [],
         hidden: saved?.hidden,
         aliases: saved?.aliases,
+        taskAliases: saved?.taskAliases,
+        hiddenTasks: saved?.hiddenTasks,
         tasks: [...(saved?.tasks || []), ...(other?.tasks || [])],
       }
     },
@@ -70,6 +72,8 @@ function accountStore(key: string, claudeKey?: string): Store {
         projects: [],
         hidden: undefined,
         aliases: undefined,
+        taskAliases: undefined,
+        hiddenTasks: undefined,
         tasks: s.tasks.filter((t) => t.agent === 'claude'),
       })
     },

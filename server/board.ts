@@ -142,6 +142,8 @@ export class Board {
   private projects = new Set<string>()
   private hidden = new Set<string>()
   private aliases = new Map<string, string>()
+  private taskAliases = new Map<string, string>()
+  private hiddenTasks = new Set<string>()
   private settings: Settings = { parallel: 2, review: 'always', skill: true }
   private models: Model[] = []
   private syncing?: Promise<void>
@@ -177,6 +179,8 @@ export class Board {
     this.projects = new Set(saved.projects)
     this.hidden = new Set(saved.hidden)
     this.aliases = new Map(Object.entries(saved.aliases || {}))
+    this.taskAliases = new Map(Object.entries(saved.taskAliases || {}))
+    this.hiddenTasks = new Set(saved.hiddenTasks)
     for (const t of saved.tasks) {
       // Recover an unsubmitted request saved by an older version without replaying it on startup.
       if (
@@ -217,6 +221,8 @@ export class Board {
       projects: [...this.projects],
       hidden: [...this.hidden],
       aliases: Object.fromEntries(this.aliases),
+      taskAliases: Object.fromEntries(this.taskAliases),
+      hiddenTasks: [...this.hiddenTasks],
       tasks: [...this.tasks.values()].filter((t) => t.managed || !!t.preferred),
     })
     this.notify()
@@ -228,6 +234,7 @@ export class Board {
   }
   snapshot(): BoardState {
     const tasks = [...this.tasks.values()].sort((a, b) => b.updated - a.updated)
+    const shown = tasks.filter((t) => !this.hiddenTasks.has(t.id))
     return {
       approvalPolicyAvailable: true,
       reviewEvidenceAvailable: true,
@@ -237,8 +244,19 @@ export class Board {
       error: this.error,
       synced: this.synced,
       now: Date.now(),
-      tasks: tasks.map(({ messages, work, reports, ...t }) => ({
+      hiddenTasks: tasks
+        .filter((t) => this.hiddenTasks.has(t.id))
+        .map((t) => ({
+          id: t.id,
+          title: this.taskAliases.get(t.id) || t.title,
+          cwd: t.cwd,
+          updated: t.updated,
+        })),
+      tasks: shown.map(({ messages, work, reports, ...t }) => ({
         ...t,
+        ...(this.taskAliases.has(t.id)
+          ? { title: this.taskAliases.get(t.id)!, originalTitle: t.title }
+          : undefined),
         work: work
           ? {
               ...work,
@@ -669,6 +687,30 @@ export class Board {
     }
     this.save()
   }
+  // 업무의 표시 이름만 바꾼다. 원본 대화의 이름은 그대로이며, 비우면 원래 이름으로 돌아간다.
+  renameTask(id: string, value: unknown) {
+    const t = this.get(id)
+    check(typeof value === 'string', '이름을 확인하세요.')
+    const name = value.replace(/\s+/g, ' ').trim()
+    check(name.length <= 120, '이름은 120자 이내로 입력하세요.')
+    if (name && name !== t.title) this.taskAliases.set(t.id, name)
+    else this.taskAliases.delete(t.id)
+    this.save()
+  }
+  // 목록에서만 숨긴다. 업무 내용과 원본 대화는 건드리지 않는다.
+  removeTask(id: string) {
+    const t = this.get(id)
+    check(
+      !this.runs.has(t.id) && !t.needsInput && !['running', 'waiting'].includes(t.status),
+      '진행 또는 대기 중인 업무입니다. 먼저 중단하거나 대기를 취소하세요.'
+    )
+    this.hiddenTasks.add(t.id)
+    this.save()
+  }
+  restoreTask(id: string) {
+    check(this.hiddenTasks.delete(id), '숨긴 업무가 아닙니다.')
+    this.save()
+  }
   private unhide(cwd: string) {
     for (const path of this.hidden) if (path === cwd || realPath(path) === cwd) this.hidden.delete(path)
   }
@@ -805,6 +847,8 @@ export class Board {
     t.cwd = dir(t.cwd)
     // 숨긴 폴더를 새 업무에서 직접 고르면 다시 추가한 것으로 본다.
     if (!old) this.unhide(t.cwd)
+    // 실행 중인 업무가 숨은 채로 남지 않게 한다.
+    this.hiddenTasks.delete(t.id)
     Object.assign(t, {
       requestId: randomUUID(),
       preferred: reservedAt && t.preferred ? t.preferred : optionsFor(job, this.models),

@@ -11,6 +11,7 @@ import {
   Clock3,
   CornerDownRight,
   Ellipsis,
+  EyeOff,
   FolderMinus,
   FolderPlus,
   Folders,
@@ -46,18 +47,22 @@ import type { BoardState, Task, Status } from './types.ts'
 
 export type Filter = Status | 'all'
 export type View = 'all' | 'review' | 'waiting' | 'stars' | 'project'
-function ProjectMenu({
-  cwd,
+function RowMenu({
+  kind,
   name,
+  hint,
+  className,
   disabled,
   rename,
   remove,
 }: {
-  cwd: string
+  kind: '프로젝트' | '업무'
   name: string
+  hint: string
+  className: string
   disabled: boolean
-  rename: (cwd: string) => void
-  remove: (cwd: string) => void
+  rename: () => void
+  remove: () => void
 }) {
   const [expanded, setOpen] = useState(false)
   const ref = useRef<HTMLButtonElement>(null)
@@ -67,10 +72,10 @@ function ProjectMenu({
     <>
       <button
         type="button"
-        className="icon mini project-more"
+        className={'icon mini ' + className}
         ref={ref}
-        title="프로젝트 메뉴"
-        aria-label={name + ' · 프로젝트 메뉴'}
+        title={kind + ' 메뉴'}
+        aria-label={name + ' · ' + kind + ' 메뉴'}
         aria-haspopup="menu"
         aria-expanded={expanded}
         disabled={disabled}
@@ -81,13 +86,13 @@ function ProjectMenu({
       {expanded &&
         createPortal(
           <div role="menu" aria-label={name} ref={list} className="local-file-menu">
-            <div title={cwd}>{name}</div>
+            <div title={hint}>{name}</div>
             <button
               type="button"
               role="menuitem"
               onClick={() => {
                 setOpen(false)
-                rename(cwd)
+                rename()
               }}
             >
               <Pencil size={16} />
@@ -98,10 +103,10 @@ function ProjectMenu({
               role="menuitem"
               onClick={() => {
                 setOpen(false)
-                remove(cwd)
+                remove()
               }}
             >
-              <FolderMinus size={16} />
+              {kind === '업무' ? <EyeOff size={16} /> : <FolderMinus size={16} />}
               목록에서 제거
             </button>
           </div>,
@@ -242,12 +247,14 @@ export function Sidebar({
                   <span>{projectName(c, state)}</span>
                   <small>{n}</small>
                 </button>
-                <ProjectMenu
-                  cwd={c}
+                <RowMenu
+                  kind="프로젝트"
                   name={projectName(c, state)}
+                  hint={c}
+                  className="project-more"
                   disabled={!state.connected}
-                  rename={renameProject}
-                  remove={removeProject}
+                  rename={() => renameProject(c)}
+                  remove={() => removeProject(c)}
                 />
               </div>
             )
@@ -395,6 +402,9 @@ type ListProps = {
   starred: string[]
   toggle: (id: string) => void
   view: View
+  rename: (id: string) => void
+  remove: (id: string) => void
+  showHidden: () => void
 }
 export function TaskList({
   tasks,
@@ -407,6 +417,9 @@ export function TaskList({
   starred,
   toggle,
   view,
+  rename,
+  remove,
+  showHidden,
 }: ListProps) {
   const [order, setOrder] = useState('newest')
   const [page, setPage] = useState(0)
@@ -416,7 +429,7 @@ export function TaskList({
   const list = tasks.filter(
     (t) =>
       (filter === 'all' || filter === t.status) &&
-      [t.title, t.cwd, state.aliases?.[t.cwd], t.model, t.info]
+      [t.title, t.originalTitle, t.cwd, state.aliases?.[t.cwd], t.model, t.info]
         .join(' ')
         .toLowerCase()
         .includes(search.trim().toLowerCase())
@@ -451,6 +464,11 @@ export function TaskList({
           >
             <CircleHelp size={15} />
           </button>
+          {!!state.hiddenTasks?.length && (
+            <button type="button" className="text-btn show-hidden" onClick={showHidden}>
+              숨긴 업무 {state.hiddenTasks.length}
+            </button>
+          )}
         </h2>
         {guide && <CountGuide tasks={tasks} close={() => setGuide(false)} />}
         <label className="search">
@@ -549,6 +567,15 @@ export function TaskList({
           </div>
           <time title={dt(t.updated)}>{ago(t.updated, state.now)}</time>
           <ChevronRight className="chevron" size={16} />
+          <RowMenu
+            kind="업무"
+            name={t.title}
+            hint={t.originalTitle ? '원래 이름 · ' + t.originalTitle : t.title}
+            className="task-more"
+            disabled={!state.connected}
+            rename={() => rename(t.id)}
+            remove={() => remove(t.id)}
+          />
         </div>
       ))}
       {!list.length && (

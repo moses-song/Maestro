@@ -810,6 +810,34 @@ header {
   color: #a3aec0;
   justify-self: end;
 }
+/* The menu button takes the arrow's place on hover or focus; touch screens always show it. */
+.task-more {
+  position: absolute;
+  right: 9px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 1;
+  opacity: 0;
+}
+.table-row:is(:hover, :focus-within) .task-more,
+.task-more[aria-expanded='true'] {
+  opacity: 1;
+}
+.table-row:is(:hover, :focus-within) .chevron,
+.table-row:has(.task-more[aria-expanded='true']) .chevron {
+  visibility: hidden;
+}
+@media (hover: none) {
+  .task-more {
+    opacity: 1;
+  }
+  .chevron {
+    visibility: hidden;
+  }
+}
+.show-hidden {
+  font-size: 12.5px;
+}
 .pager {
   padding: 16px 22px;
   gap: 5px;
@@ -1230,9 +1258,15 @@ header {
     grid-column: 3;
     font-size: 12px;
     justify-self: end;
+    padding-right: 26px;
   }
   .chevron {
     display: none;
+  }
+  .task-more {
+    top: auto;
+    bottom: 10px;
+    transform: none;
   }
   .badge {
     font-size: 11.5px;
