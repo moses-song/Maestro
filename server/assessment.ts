@@ -11,6 +11,7 @@ import {
 } from '../src/types.ts'
 import { check } from './policy.ts'
 import { verificationFor, type RunEvidence } from './verification.ts'
+import { pullVerdict } from './git-worktree.ts'
 import type { CommandEvidence } from '../src/review-evidence.ts'
 import type { Payload, Transport } from './codex.ts'
 
@@ -32,7 +33,7 @@ export const schema = {
         required: ['criterion', 'state', 'evidence', 'proof', 'target'],
         properties: {
           criterion: short,
-          proof: { type: 'string', enum: ['general', 'merge', 'release', 'ci'] },
+          proof: { type: 'string', enum: ['general', 'pull', 'merge', 'release', 'ci'] },
           target: short,
           state: { type: 'string', enum: Object.keys(verificationLabels) },
           evidence: short,
@@ -189,6 +190,9 @@ export function assessmentPrompt(
     '실행 후 evidence에 구체적인 근거 위치와 관찰 결과를 적는다. 요구 충족은 passed, 최종 필수 시험 실패나 명확한 불일치는 failed, 요청한 산출물이 실제 빠진 경우만 missing, 판단할 증거가 모자라면 unverified다. 검증 문제는 verification에만 넣는다.',
     '검증 항목의 기본값은 proof=general, target은 빈 문자열이다. 이번 요청에서 실제 GitHub 병합 커밋과 main 반영(merge), 정식 릴리스 게시(release), Actions 성공(ci)을 수행하거나 직접 확인해야 할 때만 해당 proof로 각각 구분한다. 이전 작업 설명, 사용자 제공 사실, 일반 코드 변경, 단순 푸시는 general이다. target은 해당 병합 SHA 앞 12자리, 정확한 버전 태그, 실행 ID로 쓴다. 실행 전에는 요청에서 지정하지 않은 target은 비운다.',
     'previousEvidence는 같은 업무 직전 실행의 과거 자료다. 그때의 변경·확인 결과를 설명하는 데 사용하되 새 변경의 성공 근거나 사용 권한으로 재사용하지 않는다. 실행 전 검토에서 예상 결과의 부재는 검토 사유가 아니다.',
+    '현재 요청이 실제 git pull 실행이면 실행 성공과 직후 충돌 확인만 별도 한 항목으로 묶어 proof=pull로 쓴다. origin main을 지정했다면 target=main, 그 외에는 비운다. GitHub 병합 커밋 검증과 구분한다. 과거 보고 정정, 검토 기능 개발, 테스트 재현은 general이다.',
+    'pullCheck와 activity.checks에서 실제 실행 번호, command와 outcome, update의 갱신 방식·전후 SHA·filesChanged, status의 브랜치·상태 코드별 수·conflicts를 확인한다. combined는 허용된 복합 Git 조회의 일부다. 로컬 수정이나 미추적 파일 자체는 충돌이 아니다. unknown은 미확인이다. 관련 근거를 sources에 남긴다.',
+    'range.commits는 지정 범위 커밋 수다. localRefs의 origin/main은 로컬 추적값이다. 최신 원격과의 일치는 같은 작업의 후속 원격 조회 remoteRefs와 해당 로컬 SHA까지 대조해야 주장할 수 있다. 미확인이라고 명시한 한계나 사용자가 생략한 과거 주장에 다시 증명을 요구하지 않는다.',
     '실행 후 activity를 먼저 대조한다. changes에서 경로, 작업 종류, 행 수와 현재 파일 존재 여부를 확인한다. linked는 본문에 언급한 경로이며 수정 증거가 아니다. 파일 존재만으로 내용이 정확하다고 판단하지 않는다. approvals는 이번 권한 요청의 응답이며 실행 성공이나 후속 작업 승인이 아니다.',
     'checks에서 실제 결과와 step 번호를 인용한다. commit의 복수 부모와 원격 main 반영(일치 또는 해당 main과의 ancestor 포함 확인), ci의 성공, release의 published, 로컬 적용을 서로 구분한다. 태그나 CI 성공만으로 정식 게시를 인정하지 않는다. 충분한 관찰 근거가 있으면 sources에 경로·실행 번호와 확인값을 기록하고 같은 자료를 사용자에게 재요청하지 않는다. 누락·상충은 그 항목만 구체적으로 표시한다. partial은 일부 기록 생략을 뜻한다.',
     'activity는 일부만 보인다. step이 큰 기록이 더 최근이다. 탐색 실패, 같은 범위에서 재시도 후 해결된 오류, 선택 사항 미실시는 실패가 아니다. 다른 시험의 성공으로 필수 시험 실패를 지우지 않는다. 명령 이름이나 종료 코드만으로 구체적인 동작을 단정하지 않는다.',
@@ -203,6 +207,10 @@ export function assessmentPrompt(
       previousContext: task.work?.context,
       previousEvidence: task.work?.previousEvidence,
       referenceQuestions: reference?.[1],
+      pullCheck:
+        !before && activity.checks.some((c) => c.command.startsWith('git pull'))
+          ? pullVerdict(activity.checks)
+          : undefined,
       request: reference ? request.slice(reference[0].length) : request,
       answer: answer.slice(0, 24000),
       requiredChecks: before ? [] : task.work?.verification?.map((row) => row.criterion) || [],
@@ -230,6 +238,7 @@ export function workerInstructions(settings: Settings, workPath?: string, plan: 
     '결과에는 실제 근거 위치, 확인한 내용과 검증하지 못한 점, 임의로 생성한 내용을 구분해 적는다. 요청하지 않은 삭제, 외부 전송, 유료 작업은 하지 않는다.',
     '마지막 응답에 요청 범위의 필수 항목별로 확인한 결과와 근거 위치를 남긴다. 재시도한 경우 최종 결과를 적는다. 추정과 창작은 해당 문장에 직접 표시한다. 이전 검토 질문은 참고용이며 사용자 답변과 추가 지시가 우선이다.',
     '검토 인계 시 주요 변경 전후와 관련 파일, 테스트 항목과 통과·실패 수를 연결한다. 승인·실행·성공·배포·로컬 적용을 구분한다. 단순 설명이나 로컬 수정에 외부 검증 단계를 추가하지 않는다.',
+    '요청된 git pull은 다른 동작과 섞지 않고 단독 실행한다. 직후 git status --short --branch 를 단독 실행해 충돌을 확인한다. 필요할 때 git rev-parse HEAD main origin/main FETCH_HEAD, git rev-list --count <이전SHA>..HEAD 를 각각 단독 조회한다. 원격 최신 상태는 git ls-remote origin refs/heads/main 과 대조한 범위만 보고한다. 확인하지 못한 값은 미확인으로 남긴다.',
     '사용자가 승인한 GitHub 작업에 한해 해당되는 읽기 명령을 각각 단독으로 실행해 실제 근거를 남긴다. 병합은 git log -1 --format="%H %P" HEAD 및 git ls-remote origin refs/heads/main 으로 확인하며 그 사이 main이 전진했다면 git merge-base --is-ancestor <병합 전체 SHA> <원격 main 전체 SHA> 를 별도로 확인한다. 정식 게시는 gh release view <버전태그> --json tagName,isDraft,isPrerelease,publishedAt,assets, CI는 gh run view <실행ID> --json databaseId,headSha,status,conclusion 을 사용한다. gh가 없으면 허용된 공개 GitHub API의 해당 JSON 결과만 확인한다. 비밀값은 출력하지 않는다. 확인할 수 없는 단계는 명시한다.',
     ...(plan.length
       ? [

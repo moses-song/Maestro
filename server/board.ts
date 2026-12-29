@@ -238,6 +238,7 @@ export class Board {
     return {
       approvalPolicyAvailable: true,
       reviewEvidenceAvailable: true,
+      gitReviewAvailable: true,
       reviewTransferAvailable: true,
       connected: this.connected,
       connecting: false,

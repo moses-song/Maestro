@@ -113,7 +113,13 @@ export function claudeArgs(
 // 검토 근거로 쓸 수 있게 명령의 종료 코드와 출력을 남긴다. 끝났는지 알 수 없는 명령에는 종료 코드를 적지 않는다.
 export function commandResult(id: string, command: string, result: Payload, detail?: Payload): Payload {
   const output = resultText(result.content)
-  const item = { type: 'commandExecution', id, command, aggregatedOutput: output.slice(-128000) }
+  const item = {
+    type: 'commandExecution',
+    id,
+    command,
+    aggregatedOutput: output.slice(-128000),
+    ...(output.length > 128000 ? { outputTruncated: true } : {}),
+  }
   if (result.is_error) {
     const code = output.match(/^Exit code (\d+)/)?.[1]
     return { ...item, status: 'failed', ...(code ? { exitCode: Number(code) } : {}) }

@@ -5,6 +5,7 @@ import type { Message, Verification } from '../src/types.ts'
 import type { CommandEvidence, ReviewEvidence } from '../src/review-evidence.ts'
 import { ChangeLog } from './change-log.ts'
 import { gitObservation, verifyOperation } from './git-observations.ts'
+import { pullVerdict } from './git-worktree.ts'
 import { check } from './policy.ts'
 
 // Only keep a bounded set of structured signals for a run. Raw stdout and
@@ -13,7 +14,7 @@ const tools = [
   /\b(?:npm|pnpm|yarn)(?:\.cmd)?\s+(?:run\s+)?(?:test|check|build|lint|typecheck)\b/i,
   /\bnode(?:\.exe)?\s+--test\b/i,
   /\b(?:tsc|pytest|vitest|jest|playwright|vite build|dotnet test|cargo test|go test)\b/i,
-  /\bgit(?:\.exe)?\s+(?:diff --check|status|ls-remote|rev-parse|push|merge|commit|tag|fetch|diff)\b/i,
+  /\bgit(?:\.exe)?\s+(?:diff --check|status|ls-remote|rev-parse|rev-list|pull|push|merge|commit|tag|fetch|diff)\b/i,
   /\bgh(?:\.exe)?\s+(?:release (?:view|create)|run view|pr merge)\b/i,
   /\b(?:build|verify)\.ps1\b/i,
 ]
@@ -52,6 +53,11 @@ function counts(output: string) {
 }
 
 function group(c: CommandEvidence) {
+  if (/^git(?:\.exe)? pull\b/i.test(c.command)) return 'pull'
+  if (c.update) return 'merge-result'
+  if (c.status) return 'worktree'
+  if (c.localRefs) return 'local-refs'
+  if (c.range) return 'range'
   if (c.command === 'git merge-base') return 'history'
   if (c.commit || c.command === 'Git commit') return 'commit'
   if (c.release || c.command === 'GitHub release') return 'release'
@@ -125,10 +131,11 @@ export class RunEvidence {
       const output = aggregate || fallback?.output || ''
       const ok = item.exitCode === 0 && (!item.status || item.status === 'completed')
       const inScope = !item.cwd || (typeof item.cwd === 'string' && resolve(item.cwd) === this.root)
+      const truncated = !!(fallback?.truncated || item.outputTruncated || output.length > 128000)
       const observation = inScope
-        ? gitObservation(raw, output, ok && !fallback?.truncated, item.exitCode)
+        ? gitObservation(raw, output, ok && !truncated, item.exitCode, truncated)
         : undefined
-      if (!inScope || fallback?.truncated) this.partial = true
+      if (!inScope || truncated) this.partial = true
       const command = observation?.command || commandLabel(raw.slice(0, 16000))
       label = command || '명령'
       if (command) {
@@ -193,10 +200,12 @@ export function verificationFor(
     const evidence = row.evidence.trim().slice(0, 800)
     const required = plan.find((r) => key(r.criterion) === key(criterion))
     const proof = required?.proof || row.proof || 'general'
-    check(['general', 'merge', 'release', 'ci'].includes(proof), '알 수 없는 검증 근거 유형입니다.')
+    check(['general', 'pull', 'merge', 'release', 'ci'].includes(proof), '알 수 없는 검증 근거 유형입니다.')
     const target = typeof row.target === 'string' ? row.target.trim().slice(0, 60) : ''
     const details = proof === 'general' ? {} : { proof, target: required?.target || target }
     if (before) rows.push({ criterion, state: 'planned', evidence: '', ...details })
+    else if (proof === 'pull' && (row.state === 'passed' || row.state === 'unverified'))
+      rows.push({ criterion, ...details, ...pullVerdict(checks, details.target) })
     else if (!evidence || row.state === 'planned')
       rows.push({ criterion, state: 'unverified', evidence: '판정에 필요한 확인 결과가 없습니다.' })
     else if (proof !== 'general' && row.state === 'passed') {
@@ -217,7 +226,7 @@ export function verificationFor(
               ...details,
             }
       )
-    } else rows.push({ criterion, state: row.state, evidence })
+    } else rows.push({ criterion, state: row.state, evidence, ...details })
   }
   if (!before) {
     for (const { criterion } of plan) {
