@@ -150,6 +150,16 @@ function App() {
     setDrawer(false)
     window.scrollTo({ top: 0 })
   }
+  const removeProject = async (cwd: string) => {
+    try {
+      await api('project-remove', { cwd })
+      if (project === cwd) select('all')
+      await updated()
+      report('목록에서 제거했습니다. 폴더와 대화 기록은 그대로 있습니다.')
+    } catch (e) {
+      report(errorOf(e), true)
+    }
+  }
   const toggle = (id: string) => {
     const list = starred.includes(id) ? starred.filter((item) => item !== id) : [...starred, id]
     localStorage.setItem('maestro-stars', JSON.stringify(list))
@@ -195,6 +205,7 @@ function App() {
           setDrawer(false)
           setModal('settings')
         }}
+        removeProject={removeProject}
         addProject={() => {
           setDrawer(false)
           if (state.demo) return report('체험 모드에서는 예시 프로젝트만 사용합니다.')

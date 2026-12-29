@@ -319,6 +319,36 @@ nav .active small {
   font-size: 12px;
   color: #97a2b5;
 }
+/* The menu button takes the count's place on hover or focus; touch screens show both. */
+.project-row {
+  position: relative;
+}
+.project-more {
+  position: absolute;
+  right: 7px;
+  top: 50%;
+  transform: translateY(-50%);
+  opacity: 0;
+}
+.project-row:is(:hover, :focus-within) .project-more,
+.project-more[aria-expanded='true'] {
+  opacity: 1;
+}
+.project-row:is(:hover, :focus-within) .nav-item small,
+.project-row:has([aria-expanded='true']) .nav-item small {
+  visibility: hidden;
+}
+@media (hover: none) {
+  .project-more {
+    opacity: 1;
+  }
+  .project-row .nav-item {
+    padding-right: 36px;
+  }
+  .project-row .nav-item small {
+    visibility: visible !important;
+  }
+}
 .folder {
   stroke: var(--folder) !important;
   fill: color-mix(in srgb, var(--folder) 16%, white);

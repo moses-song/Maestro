@@ -6,6 +6,7 @@ import type { Settings, Task } from '../src/types.ts'
 export interface Saved {
   settings: Settings
   projects: string[]
+  hidden?: string[]
   tasks: Task[]
 }
 export interface Store {

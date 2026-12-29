@@ -1,12 +1,4 @@
-import {
-  createContext,
-  useContext,
-  useEffect,
-  useState,
-  useRef,
-  useLayoutEffect,
-  type ReactNode,
-} from 'react'
+import { createContext, useContext, useEffect, useState, useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
   ChevronDown,
@@ -19,7 +11,7 @@ import {
   ExternalLink,
   Eye,
 } from 'lucide-react'
-import { api, errorOf, Modal } from './common.tsx'
+import { api, errorOf, Modal, usePopup } from './common.tsx'
 import { localReference } from './file-path.ts'
 import { openMode, type FileAction } from './file-actions.ts'
 import type { FilePreview, ResultLink, Task } from './types.ts'
@@ -81,60 +73,7 @@ export function FileMenu({
     const timer = setTimeout(() => setNotice(undefined), notice.error ? 7500 : 2800)
     return () => clearTimeout(timer)
   }, [notice, busy])
-  useLayoutEffect(() => {
-    if (!expanded || !list.current || !ref.current) return
-    const menu = list.current,
-      trigger = ref.current
-    const position = () => {
-      const rect = trigger.getBoundingClientRect()
-      const { width, height } = menu.getBoundingClientRect()
-      menu.style.left = Math.max(8, Math.min(window.innerWidth - width - 8, rect.right - width)) + 'px'
-      menu.style.top =
-        Math.max(
-          8,
-          rect.bottom + height + 14 <= window.innerHeight ? rect.bottom + 5 : rect.top - height - 5
-        ) + 'px'
-    }
-    position()
-    menu.querySelector('button')?.focus({ preventScroll: true })
-    const outside = (e: Event) => {
-      if (!menu.contains(e.target as Node) && !trigger.contains(e.target as Node)) setOpen(false)
-    }
-    const key = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        e.stopPropagation()
-        setOpen(false)
-        trigger.focus({ preventScroll: true })
-        return
-      }
-      if (e.key === 'Tab') {
-        setOpen(false)
-        return
-      }
-      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return
-      const items = Array.from(menu.querySelectorAll('button'))
-      const at = items.indexOf(document.activeElement as HTMLButtonElement)
-      e.preventDefault()
-      items[
-        e.key === 'Home'
-          ? 0
-          : e.key === 'End'
-            ? items.length - 1
-            : (at + (e.key === 'ArrowUp' ? -1 : 1) + items.length) % items.length
-      ]?.focus()
-    }
-    document.addEventListener('pointerdown', outside, true)
-    document.addEventListener('keydown', key, true)
-    window.addEventListener('resize', position)
-    document.addEventListener('scroll', position, true)
-    return () => {
-      document.removeEventListener('pointerdown', outside, true)
-      document.removeEventListener('keydown', key, true)
-      window.removeEventListener('resize', position)
-      document.removeEventListener('scroll', position, true)
-    }
-  }, [expanded])
+  usePopup(expanded, setOpen, ref, list)
   async function run(action: FileAction | 'view' | 'copy') {
     setOpen(false)
     setNotice(undefined)

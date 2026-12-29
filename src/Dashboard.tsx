@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import {
   ArrowDownUp,
   CheckCheck,
@@ -9,6 +10,8 @@ import {
   ClipboardCheck,
   Clock3,
   CornerDownRight,
+  Ellipsis,
+  FolderMinus,
   FolderPlus,
   Folders,
   Inbox,
@@ -26,11 +29,73 @@ import {
   Star,
   X,
 } from 'lucide-react'
-import { ago, Badge, dt, efforts, FolderIcon, Modal, modelName, projectName, statusNames } from './common.tsx'
+import {
+  ago,
+  Badge,
+  dt,
+  efforts,
+  FolderIcon,
+  Modal,
+  modelName,
+  projectName,
+  statusNames,
+  usePopup,
+} from './common.tsx'
 import type { BoardState, Task, Status } from './types.ts'
 
 export type Filter = Status | 'all'
 export type View = 'all' | 'review' | 'waiting' | 'stars' | 'project'
+function ProjectMenu({
+  cwd,
+  name,
+  disabled,
+  remove,
+}: {
+  cwd: string
+  name: string
+  disabled: boolean
+  remove: (cwd: string) => void
+}) {
+  const [expanded, setOpen] = useState(false)
+  const ref = useRef<HTMLButtonElement>(null)
+  const list = useRef<HTMLDivElement>(null)
+  usePopup(expanded, setOpen, ref, list)
+  return (
+    <>
+      <button
+        type="button"
+        className="icon mini project-more"
+        ref={ref}
+        title="프로젝트 메뉴"
+        aria-label={name + ' · 프로젝트 메뉴'}
+        aria-haspopup="menu"
+        aria-expanded={expanded}
+        disabled={disabled}
+        onClick={() => setOpen(!expanded)}
+      >
+        <Ellipsis />
+      </button>
+      {expanded &&
+        createPortal(
+          <div role="menu" aria-label={name} ref={list} className="local-file-menu">
+            <div title={cwd}>{name}</div>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpen(false)
+                remove(cwd)
+              }}
+            >
+              <FolderMinus size={16} />
+              목록에서 제거
+            </button>
+          </div>,
+          document.body
+        )}
+    </>
+  )
+}
 export function Sidebar({
   state,
   view,
@@ -42,6 +107,7 @@ export function Sidebar({
   showAccount,
   showMemory,
   addProject,
+  removeProject,
   starred,
 }: {
   state: BoardState
@@ -54,6 +120,7 @@ export function Sidebar({
   showAccount: () => void
   showMemory: () => void
   addProject: () => void
+  removeProject: (cwd: string) => void
   starred: string[]
 }) {
   const [search, setSearch] = useState<string | null>(null)
@@ -144,16 +211,23 @@ export function Sidebar({
           .map((c) => {
             const n = state.tasks.filter((t) => t.cwd === c).length
             return (
-              <button
-                key={c}
-                onClick={() => select('project', c)}
-                className={'nav-item ' + (project === c ? 'active' : '')}
-                title={c}
-              >
-                <FolderIcon cwd={c} />
-                <span>{projectName(c, state.projects)}</span>
-                <small>{n}</small>
-              </button>
+              <div className="project-row" key={c}>
+                <button
+                  onClick={() => select('project', c)}
+                  className={'nav-item ' + (project === c ? 'active' : '')}
+                  title={c}
+                >
+                  <FolderIcon cwd={c} />
+                  <span>{projectName(c, state.projects)}</span>
+                  <small>{n}</small>
+                </button>
+                <ProjectMenu
+                  cwd={c}
+                  name={projectName(c, state.projects)}
+                  disabled={!state.connected}
+                  remove={removeProject}
+                />
+              </div>
             )
           })}
         {!state.projects.length && !state.connecting && (

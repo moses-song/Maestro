@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import {
   AlertCircle,
   Archive,
@@ -105,6 +105,68 @@ export function Badge({ task: t }: { task: Task }) {
       {t.needsInput ? '응답 필요' : t.attention ? '확인 필요' : statusNames[t.status]}
     </span>
   )
+}
+// Position a fixed menu beside its trigger and handle outside clicks and keyboard navigation.
+export function usePopup(
+  expanded: boolean,
+  setOpen: (open: boolean) => void,
+  ref: RefObject<HTMLElement | null>,
+  list: RefObject<HTMLElement | null>
+) {
+  useLayoutEffect(() => {
+    if (!expanded || !list.current || !ref.current) return
+    const menu = list.current,
+      trigger = ref.current
+    const position = () => {
+      const rect = trigger.getBoundingClientRect()
+      const { width, height } = menu.getBoundingClientRect()
+      menu.style.left = Math.max(8, Math.min(window.innerWidth - width - 8, rect.right - width)) + 'px'
+      menu.style.top =
+        Math.max(
+          8,
+          rect.bottom + height + 14 <= window.innerHeight ? rect.bottom + 5 : rect.top - height - 5
+        ) + 'px'
+    }
+    position()
+    menu.querySelector('button')?.focus({ preventScroll: true })
+    const outside = (e: Event) => {
+      if (!menu.contains(e.target as Node) && !trigger.contains(e.target as Node)) setOpen(false)
+    }
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        setOpen(false)
+        trigger.focus({ preventScroll: true })
+        return
+      }
+      if (e.key === 'Tab') {
+        setOpen(false)
+        return
+      }
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return
+      const items = Array.from(menu.querySelectorAll('button'))
+      const at = items.indexOf(document.activeElement as HTMLButtonElement)
+      e.preventDefault()
+      items[
+        e.key === 'Home'
+          ? 0
+          : e.key === 'End'
+            ? items.length - 1
+            : (at + (e.key === 'ArrowUp' ? -1 : 1) + items.length) % items.length
+      ]?.focus()
+    }
+    document.addEventListener('pointerdown', outside, true)
+    document.addEventListener('keydown', key, true)
+    window.addEventListener('resize', position)
+    document.addEventListener('scroll', position, true)
+    return () => {
+      document.removeEventListener('pointerdown', outside, true)
+      document.removeEventListener('keydown', key, true)
+      window.removeEventListener('resize', position)
+      document.removeEventListener('scroll', position, true)
+    }
+  }, [expanded])
 }
 export function Modal({
   title,

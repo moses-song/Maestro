@@ -53,12 +53,18 @@ function accountStore(key: string, claudeKey?: string): Store {
       return {
         settings: saved?.settings || defaults,
         projects: saved?.projects || [],
+        hidden: saved?.hidden,
         tasks: [...(saved?.tasks || []), ...(other?.tasks || [])],
       }
     },
     write(s) {
       primary.write({ ...s, tasks: s.tasks.filter((t) => t.agent !== 'claude') })
-      secondary?.write({ ...s, projects: [], tasks: s.tasks.filter((t) => t.agent === 'claude') })
+      secondary?.write({
+        ...s,
+        projects: [],
+        hidden: undefined,
+        tasks: s.tasks.filter((t) => t.agent === 'claude'),
+      })
     },
   }
 }

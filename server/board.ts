@@ -81,6 +81,14 @@ const dir = (value: unknown) => {
   } catch {}
   throw new Error('프로젝트 폴더가 없거나 접근할 수 없습니다. 경로를 확인하세요.')
 }
+// 같은 폴더가 다른 표기(대소문자, 링크)로 저장된 경우를 비교한다. 이미 삭제된 폴더는 원래 경로를 쓴다.
+const realPath = (path: string) => {
+  try {
+    return realpathSync.native(path)
+  } catch {
+    return path
+  }
+}
 const errorText = (e: unknown) =>
   e instanceof Error ? e.message.slice(0, 1200) : '작업을 시작할 수 없습니다.'
 
@@ -109,6 +117,7 @@ export class Board {
   private runs = new Map<string, Run>()
   private unsubscribing = new Map<string, Promise<void>>()
   private projects = new Set<string>()
+  private hidden = new Set<string>()
   private settings: Settings = { parallel: 2, review: 'always', skill: true }
   private models: Model[] = []
   private syncing?: Promise<void>
@@ -142,6 +151,7 @@ export class Board {
       runtime && !saved.settings.policyVersion ? { ...saved.settings, review: 'rules' } : saved.settings
     )
     this.projects = new Set(saved.projects)
+    this.hidden = new Set(saved.hidden)
     for (const t of saved.tasks) {
       // Recover an unsubmitted request saved by an older version without replaying it on startup.
       if (
@@ -180,9 +190,15 @@ export class Board {
     this.store.write({
       settings: this.settings,
       projects: [...this.projects],
+      hidden: [...this.hidden],
       tasks: [...this.tasks.values()].filter((t) => t.managed || !!t.preferred),
     })
     this.notify()
+  }
+  private listed(tasks: Iterable<Task> = this.tasks.values()) {
+    return [...new Set([...this.projects, ...Array.from(tasks, (t) => t.cwd)])].filter(
+      (c) => !this.hidden.has(c)
+    )
   }
   snapshot(): BoardState {
     const tasks = [...this.tasks.values()].sort((a, b) => b.updated - a.updated)
@@ -209,7 +225,7 @@ export class Board {
           : undefined,
         reports: reports?.map((r) => ({ ...r, files: [], count: r.files.length })),
       })),
-      projects: [...new Set([...this.projects, ...tasks.map((t) => t.cwd)])],
+      projects: this.listed(tasks),
       home: process.cwd(),
       settings: this.settings,
       models: this.models,
@@ -434,9 +450,27 @@ export class Board {
   }
   addProject(raw: string) {
     const cwd = dir(raw)
+    this.unhide(cwd)
     this.projects.add(cwd)
     this.save()
     return cwd
+  }
+  // 목록에서만 숨긴다. 폴더, 업무, 대화 기록은 건드리지 않는다.
+  removeProject(cwd: unknown) {
+    const listed = this.listed()
+    check(typeof cwd === 'string' && listed.includes(cwd), '목록에 없는 프로젝트입니다.')
+    const real = realPath(cwd)
+    for (const path of listed) {
+      if (path !== cwd && realPath(path) !== real) continue
+      this.projects.delete(path)
+      this.hidden.add(path)
+    }
+    // 기존 대화를 이어가면 업무 경로가 실제 경로로 바뀌므로 함께 숨긴다.
+    this.hidden.add(real)
+    this.save()
+  }
+  private unhide(cwd: string) {
+    for (const path of this.hidden) if (path === cwd || realPath(path) === cwd) this.hidden.delete(path)
   }
   private withApproval(input: Payload, task?: Task | null) {
     return {
@@ -560,6 +594,8 @@ export class Board {
       effort: job.effort,
     }
     t.cwd = dir(t.cwd)
+    // 숨긴 폴더를 새 업무에서 직접 고르면 다시 추가한 것으로 본다.
+    if (!old) this.unhide(t.cwd)
     Object.assign(t, {
       requestId: randomUUID(),
       preferred: reservedAt && t.preferred ? t.preferred : optionsFor(job, this.models),
