@@ -566,7 +566,6 @@ export function TaskList({
             {t.effort && <small>{efforts[t.effort] || t.effort}</small>}
           </div>
           <time title={dt(t.updated)}>{ago(t.updated, state.now)}</time>
-          <ChevronRight className="chevron" size={16} />
           <RowMenu
             kind="업무"
             name={t.title}
