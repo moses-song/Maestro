@@ -10,6 +10,7 @@ Thumbs.db
 Desktop.ini
 .codex/
 .claude/
+.bkit/
 *.pem
 *.key
 *.pfx
