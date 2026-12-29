@@ -173,6 +173,8 @@ export function usePopup(
     }
   }, [expanded])
 }
+// showModal focuses the element with the HTML attribute, which React's autoFocus does not set.
+export const dialogFocus = (el: HTMLElement | null) => el?.setAttribute('autofocus', '')
 export function Modal({
   title,
   children,

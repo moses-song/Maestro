@@ -5,6 +5,7 @@ import { Roles, Attach } from './Controls.tsx'
 import type { BoardState, Prompt } from './types.ts'
 import {
   api,
+  dialogFocus,
   folderName,
   Modal,
   ModelFields,
@@ -50,8 +51,7 @@ export function RenameForm({
         <label className="field">
           <span>표시 이름</span>
           <input
-            // showModal only honors the HTML attribute, which React's autoFocus does not set.
-            ref={(el) => el?.setAttribute('autofocus', '')}
+            ref={dialogFocus}
             maxLength={60}
             value={name}
             placeholder={folderName(cwd)}
@@ -138,6 +138,7 @@ export function CreateForm({
             <input
               required
               autoFocus
+              ref={dialogFocus}
               placeholder={state.desktop ? '프로젝트 폴더 경로를 붙여넣으세요' : state.home}
               value={folder}
               onChange={(e) => setFolder(e.target.value)}
@@ -201,7 +202,7 @@ export function CreateForm({
                 id="task-prompt"
                 label="업무 지시"
                 required
-                autoFocus
+                ref={dialogFocus}
                 maxLength={32000}
                 rows={5}
                 placeholder="맡길 업무와 확인할 결과를 적어 주세요. Markdown이나 엑셀 표를 붙여 넣을 수 있어요."
