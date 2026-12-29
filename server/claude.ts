@@ -16,6 +16,9 @@ export const claudeModels: Model[] = ['sonnet', 'opus', 'haiku'].map((id) => ({
   efforts: id === 'haiku' ? [] : ['low', 'medium', 'high'],
   effort: id === 'haiku' ? '' : 'medium',
 }))
+// 기록에는 전체 모델 이름이 남는다. 선택 목록에 있는 계열이면 같은 항목으로 맞춘다.
+export const claudeAlias = (model: string) =>
+  claudeModels.find((m) => model.startsWith('claude-') && model.split('-').includes(m.id))?.id || model
 export function claudeAccount() {
   return new Promise<Account>((resolve) => {
     execFile(

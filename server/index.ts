@@ -8,6 +8,7 @@ import { dashboard, type Host } from './http.ts'
 import { fileStore, type Store } from './store.ts'
 import { Evaluator } from './assessment.ts'
 import { claudeAccount, runClaude } from './claude.ts'
+import { ClaudeHistory } from './claude-history.ts'
 import { emptyAccounts, SignIn } from './accounts.ts'
 import { sample, rss } from './memory.ts'
 import { defaults } from '../src/types.ts'
@@ -35,6 +36,7 @@ let accounts = emptyAccounts()
 let memory = sample(defaults.memoryLimit)
 let lastSync = 0
 let codexKey = ''
+const claudeSessions = new ClaudeHistory()
 const identity = (a: { account?: { email?: string; type?: string }; userId?: string }) =>
   a.userId || a.account?.email || a.account?.type || 'local'
 const login = new SignIn(
@@ -164,6 +166,7 @@ const host: Host = {
       const board = new Board(next, accountStore(key, claudeKey), skill, {
         codex,
         claude: !!claudeKey,
+        claudeSessions,
         inspect: (choice, cwd, prompt, signal) =>
           choice.agent === 'claude'
             ? runClaude(cwd, choice, prompt, signal)

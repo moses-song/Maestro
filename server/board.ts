@@ -31,12 +31,13 @@ import {
   validatedText,
 } from './policy.ts'
 import type { Store } from './store.ts'
-import { localPath } from './wsl.ts'
+import { diskCase, localPath } from './wsl.ts'
 
 import { agentNames, defaults, rules, type Assessment, type Choice, type Finding } from '../src/types.ts'
 import { assessmentPrompt, issue, parseAssessment, workerInstructions } from './assessment.ts'
 import { RunEvidence, commandLabel } from './verification.ts'
-import { runClaude, claudeModels } from './claude.ts'
+import { runClaude, claudeModels, claudeAlias } from './claude.ts'
+import type { ClaudeSessions } from './claude-history.ts'
 import {
   newWork,
   readReport,
@@ -51,9 +52,11 @@ export type Runtime = {
   claude: boolean
   inspect: (choice: Choice, cwd: string, prompt: string, signal: AbortSignal) => Promise<string>
   claudeRun?: typeof runClaude
+  claudeSessions?: ClaudeSessions
 }
 type Run = {
   control: AbortController
+  began: number
   activity: RunEvidence
   input: string
   denied: boolean
@@ -76,7 +79,7 @@ const dir = (value: unknown) => {
   const path = localPath(validatedText(value, 2000))
   check(isAbsolute(path), '프로젝트 폴더의 전체 경로를 입력하세요.')
   try {
-    const canonical = realpathSync.native(path)
+    const canonical = diskCase(realpathSync.native(path))
     if (statSync(canonical).isDirectory()) return canonical
   } catch {}
   throw new Error('프로젝트 폴더가 없거나 접근할 수 없습니다. 경로를 확인하세요.')
@@ -84,10 +87,20 @@ const dir = (value: unknown) => {
 // 같은 폴더가 다른 표기(대소문자, 링크)로 저장된 경우를 비교한다. 이미 삭제된 폴더는 원래 경로를 쓴다.
 const realPath = (path: string) => {
   try {
-    return realpathSync.native(path)
+    return diskCase(realpathSync.native(path))
   } catch {
     return path
   }
+}
+// 기록에 남은 폴더 표기도 프로젝트와 맞춘다. 동기화마다 디스크를 읽지 않도록 결과를 기억한다.
+const sessionPaths = new Map<string, string>()
+const sessionPath = (path: string) => {
+  let result = sessionPaths.get(path)
+  if (result === undefined) {
+    result = diskCase(normalize(path))
+    sessionPaths.set(path, result)
+  }
+  return result
 }
 const errorText = (e: unknown) =>
   e instanceof Error ? e.message.slice(0, 1200) : '작업을 시작할 수 없습니다.'
@@ -274,7 +287,7 @@ export class Board {
   sync() {
     if (this.recycling || !this.connected) return Promise.resolve()
     if (!this.syncing)
-      this.syncing = this.loadThreads()
+      this.syncing = this.loadSessions()
         .then(() => {
           this.error = ''
           this.synced = Date.now()
@@ -287,6 +300,101 @@ export class Board {
           this.notify()
         })
     return this.syncing
+  }
+
+  private async loadSessions() {
+    // 한쪽 기록을 읽지 못해도 다른 쪽은 계속 갱신한다.
+    const results = await Promise.allSettled([this.loadThreads(), this.loadClaude()])
+    const failed = results.find((r) => r.status === 'rejected')
+    if (failed) throw failed.reason
+  }
+  // Maestro 밖에서 진행한 Claude Code 대화를 Codex 대화와 같은 방식으로 업무에 넣는다.
+  private async loadClaude() {
+    const source = this.claudeRunner && this.runtime?.claudeSessions
+    if (!source) return
+    const sessions = await source.list()
+    const discarded = new Set([...this.tasks.values()].flatMap((t) => t.discarded || []))
+    const seen = new Set<string>()
+    let changed = false
+    for (const s of sessions) {
+      if (discarded.has(s.id)) continue
+      seen.add(s.id)
+      const known = this.byThread.get(s.id)
+      if (known && (this.runs.has(known.id) || known.status === 'waiting')) continue
+      if (!known?.managed) {
+        const done = s.state === 'done'
+        const task: Task = known ?? {
+          id: s.id,
+          threadId: s.id,
+          agent: 'claude',
+          title: s.title,
+          cwd: s.cwd,
+          created: s.created,
+          updated: s.updated,
+          model: '',
+          effort: '',
+          status: 'history',
+          managed: false,
+        }
+        Object.assign(task, {
+          title: s.title,
+          cwd: sessionPath(s.cwd),
+          updated: s.updated,
+          model: claudeAlias(s.model),
+          effort: s.effort,
+          lastTurn: s.lastTurn,
+          status: done ? 'done' : 'history',
+          info: done ? 'Claude Code 응답 완료' : '외부 세션 · 실시간 상태 미확인',
+        })
+        this.remember(task)
+        continue
+      }
+      // Maestro가 실행한 응답은 종료 처리 직전에 기록되므로 그 이후의 활동만 외부 활동으로 본다.
+      if (s.updated <= known.updated + (known.status === 'history' ? 0 : 3000)) continue
+      const done = s.state === 'done'
+      Object.assign(known, {
+        status: done ? 'review' : 'history',
+        info: done ? '다른 창에서 받은 새 결과 확인' : '외부 세션 · 실시간 상태 미확인',
+        updated: s.updated,
+        lastTurn: s.lastTurn,
+        work: undefined,
+        findings: undefined,
+        queued: undefined,
+        verified: false,
+        attention: false,
+      })
+      if (known.next) known.next.paused = true
+      changed = true
+    }
+    for (const [key, t] of this.byThread) {
+      if (t.agent === 'claude' && !t.managed && !seen.has(key)) {
+        this.tasks.delete(t.id)
+        this.byThread.delete(key)
+      }
+    }
+    if (changed) this.save()
+  }
+  private async claudeHistory(t: Task, cursor?: string): Promise<History> {
+    const own = t.messages || []
+    const recorded = t.threadId ? await this.runtime?.claudeSessions?.read(t.threadId) : null
+    if (!recorded) return { data: own, more: null }
+    // Maestro에서 실행한 구간은 저장해 둔 항목을 쓰고, 실행 중인 구간은 실시간 화면이 맡는다.
+    const spans = new Map<string, [number, number]>()
+    for (const { turnId, time } of own) {
+      if (!time) continue
+      const [from, to] = spans.get(turnId) || [time, time]
+      spans.set(turnId, [Math.min(from, time), Math.max(to, time)])
+    }
+    const ranges = [...spans.values()]
+    const began = this.runs.get(t.id)?.began ?? Infinity
+    const all = [
+      ...recorded.filter(({ time = 0 }) => time < began && !ranges.some(([a, b]) => time >= a && time <= b)),
+      ...own,
+    ].sort((a, b) => (a.time || 0) - (b.time || 0))
+    const end = cursor === undefined ? all.length : Number(cursor)
+    check(Number.isInteger(end) && end >= 0, '이전 기록 위치를 확인할 수 없습니다.')
+    const start = Math.max(0, end - 60)
+    return { data: all.slice(start, end), more: start ? String(start) : null }
   }
 
   private async loadThreads() {
@@ -311,7 +419,7 @@ export class Board {
         // Another client can finish a turn without changing the second-resolution timestamp.
         const watch = known?.status === 'history' && Date.now() - t.updatedAt * 1000 < 300000
         if (known && !watch && this.timestamps.get(t.id) === t.updatedAt) continue
-        const cwd = normalize(t.cwd)
+        const cwd = sessionPath(t.cwd)
         let taskId = t.id
         while (!known && this.tasks.has(taskId)) taskId = 'original-' + taskId
         const task: Task = known ?? {
@@ -342,7 +450,7 @@ export class Board {
       cursor = page.nextCursor
     } while (cursor)
     for (const [key, t] of this.byThread) {
-      if (!t.managed && !seen.has(key)) {
+      if (t.agent !== 'claude' && !t.managed && !seen.has(key)) {
         this.tasks.delete(t.id)
         this.byThread.delete(key)
         this.timestamps.delete(key)
@@ -409,8 +517,9 @@ export class Board {
   }
 
   async history(id: string, cursor?: string): Promise<History> {
-    const { threadId, agent, messages } = this.get(id)
-    if (agent === 'claude') return { data: messages || [], more: null }
+    const task = this.get(id)
+    const { threadId, agent } = task
+    if (agent === 'claude') return this.claudeHistory(task, cursor)
     if (!threadId) return { data: [], more: null }
     try {
       const page = await this.rpc.call('thread/items/list', {
@@ -561,6 +670,13 @@ export class Board {
       '이미 실행 또는 대기 중입니다.'
     )
     check(!old || (old.agent || 'codex') === job.agent, '기존 세션과 다른 담당자는 새 업무로 이어가세요.')
+    if (old?.agent === 'claude' && old.status === 'history' && old.threadId) {
+      const session = this.runtime?.claudeSessions?.get(old.threadId)
+      check(
+        session?.state !== 'active' || Date.now() - session.updated > 300000,
+        '다른 창에서 진행 중인 Claude Code 작업이 있습니다. 끝난 뒤 다시 보내세요.'
+      )
+    }
     if (old?.work?.stage === 'before' && old.queued) {
       job.text = validatedText(
         old.queued.text +
@@ -809,6 +925,7 @@ export class Board {
       }
       const run: Run = {
         control: new AbortController(),
+        began: Date.now(),
         activity: new RunEvidence(task.cwd),
         denied: false,
         input:
@@ -974,6 +1091,8 @@ export class Board {
       ).catch((error) => {
         if (!resume && this.runs.get(t.id) === run) {
           this.byThread.delete(threadId)
+          // 실패한 첫 실행의 기록이 별도 업무로 다시 나타나지 않게 한다.
+          t.discarded = [...(t.discarded || []), threadId].slice(-20)
           t.threadId = undefined
           t.lastTurn = undefined
         }

@@ -541,7 +541,7 @@ export function SettingsForm({
             </section>
             <section>
               <label className="row">
-                Codex 기록 동기화
+                Codex·Claude Code 기록 동기화
                 <select
                   value={form.syncSeconds}
                   onChange={(e) => set({ ...form, syncSeconds: Number(e.target.value) })}

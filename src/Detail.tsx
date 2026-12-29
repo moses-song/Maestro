@@ -624,7 +624,7 @@ export function Detail({
                 ? '대화 탭에서 보류된 지시를 확인하세요.'
                 : t.status === 'stopped'
                   ? '기록 확인 후 다시 요청할 수 있습니다.'
-                  : t.info || 'Codex 세션'}
+                  : t.info || author + ' 세션'}
             </span>
             {running || waiting ? (
               <button className="stop secondary" disabled={pending} onClick={() => action('cancel')}>
