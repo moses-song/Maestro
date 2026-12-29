@@ -297,26 +297,27 @@ dialog::backdrop {
   min-height: 0;
 }
 .sheet .modal-title {
-  padding: 17px 23px 16px 27px;
-  border-bottom: 1px solid var(--line);
+  padding: 6px 16px 0 27px;
+  gap: 9px;
 }
 .sheet .modal-title h2 {
-  font-size: 16px;
-  font-weight: 630;
+  font-size: 17px;
+  line-height: 1.4;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sheet .modal-title .badge {
+  flex-shrink: 0;
+  padding-block: 3px;
+}
+.sheet .modal-title .icon {
+  margin-left: auto;
 }
 .task-head {
-  padding: 20px 28px 10px;
+  padding: 0 20px 0 27px;
 }
-.task-head h2 {
-  font-size: 21px;
-  line-height: 1.35;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-}
-.task-meta,
 .head-path,
 .tabs,
 .tabs button,
@@ -329,23 +330,13 @@ dialog::backdrop {
   align-items: center;
   gap: 7px;
 }
-.task-meta {
-  color: #526177;
-  font-size: 13.5px;
-  margin-bottom: 9px;
-}
-.task-meta .badge {
-  margin-left: 5px;
-}
-.task-meta span:first-of-type,
-.head-path span {
+.head-path :is(strong, small, .path) {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .head-path {
   color: #8490a3;
-  margin-top: 5px;
   font-size: 12.5px;
 }
 .tabs {
@@ -355,7 +346,7 @@ dialog::backdrop {
   border-bottom: 1px solid var(--line);
 }
 .tabs button {
-  height: 41px;
+  height: 34px;
   padding: 0 3px;
   font-weight: 560;
   font-size: 14px;
@@ -802,18 +793,17 @@ dialog::backdrop {
     padding: 17px;
     gap: 15px;
   }
-  .modal-title,
-  .sheet .modal-title {
+  .modal-title {
     padding: 14px 17px 6px;
   }
   .sheet .modal-title {
-    padding-block: 9px;
+    padding: 4px 10px 0 17px;
+  }
+  .sheet .modal-title h2 {
+    font-size: 16px;
   }
   .task-head {
-    padding: 12px 17px 5px;
-  }
-  .task-head h2 {
-    font-size: 18px;
+    padding: 0 12px 0 17px;
   }
   .tabs {
     padding-inline: 14px;
@@ -861,14 +851,7 @@ dialog::backdrop {
   }
 }
 @media (max-height: 600px) {
-  .head-path,
-  .task-meta {
-    display: none;
-  }
-  .task-head {
-    padding: 10px 17px 0;
-  }
   .sheet .modal-title {
-    padding-block: 4px;
+    padding-block: 2px 0;
   }
 }

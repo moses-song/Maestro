@@ -634,9 +634,6 @@ progress::-webkit-progress-value {
   margin-left: auto;
   white-space: nowrap;
 }
-.task-meta small {
-  color: var(--muted);
-}
 .sheet .tabs {
   gap: 15px;
 }

@@ -177,11 +177,13 @@ export function usePopup(
 export const dialogFocus = (el: HTMLElement | null) => el?.setAttribute('autofocus', '')
 export function Modal({
   title,
+  head,
   children,
   onClose,
   wide = false,
 }: {
   title: string
+  head?: ReactNode
   children: ReactNode
   onClose: () => void
   wide?: boolean
@@ -207,7 +209,7 @@ export function Modal({
     >
       <div className="dialog-body">
         <div className="modal-title">
-          <h2>{title}</h2>
+          {head || <h2>{title}</h2>}
           <button type="button" className="icon" onClick={onClose} aria-label="닫기">
             <X size={20} />
           </button>

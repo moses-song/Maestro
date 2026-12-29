@@ -81,13 +81,21 @@
   background: #a5303b;
 }
 .head-path {
-  gap: 4px;
-  flex-wrap: wrap;
+  gap: 6px;
 }
-.head-path > span:first-child {
+.head-path > strong {
+  flex-shrink: 0;
+  max-width: 40%;
+  color: #526177;
+  font-weight: 600;
+}
+.head-path > small {
+  flex-shrink: 0;
+  max-width: 40%;
+}
+.head-path > .path {
   min-width: 0;
   flex: 0 1 auto;
-  max-width: calc(100% - 161px);
 }
 .explore-button {
   flex-shrink: 0;
@@ -108,6 +116,7 @@
   color: #2546c6;
 }
 .head-path > .explore-button {
+  height: 25px;
   margin-left: auto;
 }
 .file-error,
@@ -287,16 +296,13 @@
   .file-entry .file-name {
     gap: 6px;
   }
-  .head-path > span:first-child {
-    max-width: calc(100% - 146px);
+  .head-path > .path {
+    display: none;
+  }
+  .head-path > small {
+    flex-shrink: 1;
   }
   .head-path > .explore-button {
     padding: 0 6px;
-  }
-}
-@media (max-height: 600px) {
-  .task-head .head-path {
-    display: flex;
-    margin: 0;
   }
 }

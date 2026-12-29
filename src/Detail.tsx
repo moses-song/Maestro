@@ -377,12 +377,21 @@ export function Detail({
   ]
   return (
     <FileTools task={t} platform={state.platform}>
-      <Modal title="업무 상세" wide onClose={close}>
-        <div className="task-head">
-          <div className="task-meta">
-            <FolderIcon cwd={t.cwd} />
-            <span title={t.cwd}>{projectName(t.cwd, state)}</span>
+      <Modal
+        title="업무 상세"
+        wide
+        onClose={close}
+        head={
+          <>
+            <h2 title={t.title}>{t.title}</h2>
             <Badge task={t} />
+          </>
+        }
+      >
+        <div className="task-head">
+          <div className="head-path">
+            <FolderIcon cwd={t.cwd} />
+            <strong title={t.cwd}>{projectName(t.cwd, state)}</strong>
             <small>
               {author}
               {t.reviewer ? ' → ' + agentNames[t.reviewer.agent] : ''}
@@ -390,18 +399,17 @@ export function Detail({
                 t.approvalMode &&
                 (t.approvalMode === 'delegate' ? ' · 나 대신 승인' : ' · 직접 승인')}
             </small>
+            <span className="path" title={t.cwd}>
+              {t.cwd}
+            </span>
+            <Copy text={t.cwd} />
+            <FileMenu target={{ kind: 'project' }} className="explore-button" />
           </div>
-          <h2 title={t.title}>{t.title}</h2>
           {!!t.continuedFrom?.length && (
             <div className="continuation-note">
               Codex 원본은 그대로 두고, 이전 대화 기록을 이어받은 Maestro 세션에서 진행합니다.
             </div>
           )}
-          <div className="head-path">
-            <span title={t.cwd}>{t.cwd}</span>
-            <Copy text={t.cwd} />
-            <FileMenu target={{ kind: 'project' }} className="explore-button" />
-          </div>
         </div>
         <div className="tabs">
           {tabs.map(([k, icon, label]) => (
