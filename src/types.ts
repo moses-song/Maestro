@@ -55,7 +55,9 @@ export type Finding = {
   detail: string
   question: string
   options: string[]
+  skipped?: boolean
 }
+export const skippable = (f: Finding) => f.code === 'unverified' || f.code === 'ungrounded'
 export type Assessment = {
   verification: Verification[]
   summary: string

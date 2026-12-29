@@ -105,6 +105,7 @@ export function writeReport(t: Task) {
             (f) =>
               '- ' +
               f.detail +
+              (f.skipped ? '\n  - 사용자가 근거 확인 없이 넘어감' : '') +
               (f.excerpt ? '\n  - 답변 ' + f.line + '행 인용 ' + JSON.stringify(f.excerpt) : '')
           ),
         ]

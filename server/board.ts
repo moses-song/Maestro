@@ -33,7 +33,15 @@ import {
 import type { Store } from './store.ts'
 import { diskCase, localPath } from './wsl.ts'
 
-import { agentNames, defaults, rules, type Assessment, type Choice, type Finding } from '../src/types.ts'
+import {
+  agentNames,
+  defaults,
+  rules,
+  skippable,
+  type Assessment,
+  type Choice,
+  type Finding,
+} from '../src/types.ts'
 import { assessmentPrompt, issue, parseAssessment, workerInstructions } from './assessment.ts'
 import { RunEvidence, commandLabel } from './verification.ts'
 import { runClaude, claudeModels, claudeAlias } from './claude.ts'
@@ -759,8 +767,9 @@ export class Board {
         '추가 첨부 한도를 넘었습니다.'
       )
     }
-    if (old?.status === 'review' && old.work?.stage === 'after' && old.findings?.length) {
+    if (old?.status === 'review' && old.work?.stage === 'after' && old.findings?.some((f) => !f.skipped)) {
       const questions = old.findings
+        .filter((f) => !f.skipped)
         .map(
           (f) => (f.excerpt ? '답변 인용 ' + JSON.stringify(f.excerpt) + '\n' : '') + (f.question || f.detail)
         )
@@ -872,6 +881,24 @@ export class Board {
     this.pump()
   }
 
+  skipFinding(input: Payload) {
+    const t = this.get(input.id)
+    check(
+      t.status === 'review' && !t.needsInput && t.work?.stage === 'after' && t.requestId === input.requestId,
+      '업무 상태가 바뀌었습니다. 최신 내용을 확인하세요.'
+    )
+    const finding = t.findings?.[input.index]
+    check(
+      finding && finding.detail === input.detail && skippable(finding),
+      '근거 확인을 넘어갈 수 없는 항목입니다. 최신 내용을 확인하세요.'
+    )
+    finding.skipped = true
+    // 자동 완료 방식에서는 남은 검토 사유가 없으면 바로 완료한다.
+    if (this.settings.review === 'rules' && t.findings!.every((f) => f.skipped))
+      return this.review(t.id, true)
+    t.updated = Date.now()
+    this.save()
+  }
   private async reviewImported(t: Task) {
     const last = t.lastTurn,
       updated = t.updated

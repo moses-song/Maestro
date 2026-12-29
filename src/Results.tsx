@@ -7,6 +7,7 @@ import { FileMenu, FileList } from './FileLinks.tsx'
 import type { ResultLink } from './types.ts'
 import {
   rules,
+  skippable,
   verificationLabels,
   type Rule,
   type ReportFile,
@@ -206,7 +207,17 @@ export function Results({
     </div>
   )
 }
-export function Findings({ t, choose }: { t: Task; choose: (s: string) => void }) {
+export function Findings({
+  t,
+  choose,
+  skip,
+  disabled,
+}: {
+  t: Task
+  choose: (s: string) => void
+  skip: (index: number) => void
+  disabled: boolean
+}) {
   const reviewing = t.status === 'review' && !t.needsInput
   const rows = t.work?.verification || []
   const packet = t.work?.reviewEvidence
@@ -274,13 +285,19 @@ export function Findings({ t, choose }: { t: Task; choose: (s: string) => void }
                 <p>답변에서 해당 문장의 위치를 특정할 수 없습니다.</p>
               ))}
             <p>{f.detail}</p>
-            {f.question && <b>{f.question}</b>}
+            {f.question && !f.skipped && <b>{f.question}</b>}
+            {f.skipped && <p>근거 확인 없이 넘어간 항목입니다.</p>}
             <div className="chips">
-              {f.options.map((option, k) => (
+              {(f.skipped ? [] : f.options).map((option, k) => (
                 <button key={k} className="secondary" onClick={() => choose(f.question + ' → ' + option)}>
                   {option}
                 </button>
               ))}
+              {t.work?.stage === 'after' && !f.skipped && skippable(f) && (
+                <button className="secondary" disabled={disabled} onClick={() => skip(i)}>
+                  근거 확인 없이 넘어가기
+                </button>
+              )}
             </div>
           </div>
         ))}

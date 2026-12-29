@@ -587,6 +587,14 @@ export function Detail({
               {tab === 'chat' && (
                 <Findings
                   t={t}
+                  disabled={pending}
+                  skip={(index) =>
+                    action('skip-finding', {
+                      index,
+                      detail: t.findings?.[index].detail,
+                      requestId: t.requestId,
+                    })
+                  }
                   choose={(s) => {
                     setText((v) => (v ? v + '\n' + s : s))
                     composer.current?.focus()

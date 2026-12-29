@@ -286,6 +286,53 @@ test('missing verification holds dependent work and quoted claims stay in the re
   assert.equal(board.get(next).status, 'running')
 })
 
+test('evidence gaps can be skipped without another run and stay marked in the report', async (ctx) => {
+  const { board, cwd, calls } = await fixture(ctx, {
+    inspect: async () =>
+      JSON.stringify({
+        ...JSON.parse(clear),
+        verification: [
+          { criterion: '코드 근거', state: 'unverified', evidence: '인용 없음' },
+          { criterion: '원문 근거', state: 'unverified', evidence: '대조 기록 없음' },
+        ],
+      }),
+  })
+  const id = board.enqueue({ ...job, cwd })
+  await flush()
+  complete(board, id, '결과')
+  await flush()
+  const task = board.get(id)
+  const skip = (index: number) =>
+    board.skipFinding({ id, index, detail: task.findings![index].detail, requestId: task.requestId })
+  await assert.rejects(async () =>
+    board.skipFinding({ id, index: 0, detail: '다른 항목', requestId: task.requestId })
+  )
+  await skip(0)
+  assert.equal(task.status, 'review')
+  await skip(1)
+  assert.equal(task.status, 'done')
+  assert.equal(task.work?.verification?.[0].state, 'unverified')
+  assert.equal(calls.filter((c) => c.method === 'turn/start').length, 1)
+  assert.equal(readFileSync(task.reports![0].path, 'utf8').match(/근거 확인 없이 넘어감/g)?.length, 2)
+})
+test('failed verification cannot be skipped as an evidence gap', async (ctx) => {
+  const { board, cwd } = await fixture(ctx, {
+    inspect: async () =>
+      JSON.stringify({
+        ...JSON.parse(clear),
+        verification: [{ criterion: '테스트', state: 'failed', evidence: '1개 실패' }],
+      }),
+  })
+  const id = board.enqueue({ ...job, cwd })
+  await flush()
+  complete(board, id, '결과')
+  await flush()
+  const { findings, requestId } = board.get(id)
+  await assert.rejects(async () =>
+    board.skipFinding({ id, index: 0, detail: findings![0].detail, requestId })
+  )
+  assert.equal(board.get(id).status, 'review')
+})
 test('read-only task writes a unique dated report before releasing the dependent task', async (ctx) => {
   const { board, cwd } = await fixture(ctx)
   const id = board.enqueue({ ...job, cwd, title: '주간:보고 / 내용?' })

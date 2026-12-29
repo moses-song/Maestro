@@ -199,6 +199,9 @@ export function dashboard(host: Host, root: string) {
           case '/api/review':
             await board.review(p.id, p.done === true)
             break
+          case '/api/skip-finding':
+            await board.skipFinding(p)
+            break
           case '/api/cancel':
             await board.cancel(p.id)
             break
