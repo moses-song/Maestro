@@ -5,6 +5,7 @@ import { api, dt, usePending, type Report } from './common.tsx'
 import { bytes } from './Controls.tsx'
 import { FileMenu, FileList } from './FileLinks.tsx'
 import type { ResultLink } from './types.ts'
+import { RichText } from './PromptEditor.tsx'
 import {
   rules,
   skippable,
@@ -284,7 +285,7 @@ export function Findings({
               ) : (
                 <p>답변에서 해당 문장의 위치를 특정할 수 없습니다.</p>
               ))}
-            <p>{f.detail}</p>
+            <RichText text={f.detail} />
             {f.question && !f.skipped && <b>{f.question}</b>}
             {f.skipped && <p>근거 확인 없이 넘어간 항목입니다.</p>}
             <div className="chips">

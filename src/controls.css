@@ -573,13 +573,14 @@ progress::-webkit-progress-value {
   line-height: 1.55;
   overflow-wrap: anywhere;
 }
-.finding strong {
+.finding > strong {
   color: #7445c6;
   font-size: 14px;
 }
-.finding p {
+.finding > p,
+.finding > .rich {
   margin: 6px 0;
-  white-space: pre-wrap;
+  color: inherit;
   max-height: 210px;
   overflow: auto;
 }
