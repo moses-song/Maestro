@@ -72,7 +72,7 @@ function request(record: Payload) {
   return /^(<(command-|local-command-|bash-|task-notification)|\[Request interrupted)/.test(text) ? '' : text
 }
 const finished = (record: Payload) => ['end_turn', 'stop_sequence'].includes(record.message?.stop_reason)
-const resultText = (content: unknown) =>
+export const resultText = (content: unknown) =>
   typeof content === 'string'
     ? content
     : Array.isArray(content)

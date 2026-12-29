@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { createInterface } from 'node:readline'
 import type { Choice, Model, Account, Access } from '../src/types.ts'
+import { resultText } from './claude-history.ts'
 import type { Payload } from './codex.ts'
 
 const native = join(homedir(), '.local', 'bin', process.platform === 'win32' ? 'claude.exe' : 'claude')
@@ -77,6 +78,7 @@ export function claudeArgs(
   instructions: string,
   session?: { id: string; resume: boolean }
 ) {
+  const writes = !!session && access === 'workspace-write'
   const args = [
     '-p',
     '--output-format',
@@ -85,7 +87,8 @@ export function claudeArgs(
     '--model',
     choice.model,
     '--permission-mode',
-    'dontAsk',
+    // 폴더 수정에서는 Claude Code가 명령마다 허용 여부를 판단한다. 물어볼 창이 없어 확인이 필요한 명령은 거절된다.
+    writes ? 'auto' : 'dontAsk',
     '--strict-mcp-config',
     '--setting-sources',
     'user',
@@ -95,10 +98,9 @@ export function claudeArgs(
   if (choice.effort) args.push('--effort', choice.effort)
   if (session) {
     args.push(session.resume ? '--resume' : '--session-id', session.id)
-    const writes = access === 'workspace-write'
     args.push(
       '--tools',
-      writes ? 'Read,Glob,Grep,Edit,Write' : 'Read,Glob,Grep',
+      writes ? 'Read,Glob,Grep,Edit,Write,Bash' : 'Read,Glob,Grep',
       '--allowedTools',
       'Read',
       'Glob',
@@ -108,12 +110,29 @@ export function claudeArgs(
   } else args.push('--no-session-persistence', '--tools', '')
   return args
 }
+// 검토 근거로 쓸 수 있게 명령의 종료 코드와 출력을 남긴다. 끝났는지 알 수 없는 명령에는 종료 코드를 적지 않는다.
+export function commandResult(id: string, command: string, result: Payload, detail?: Payload): Payload {
+  const output = resultText(result.content)
+  const item = { type: 'commandExecution', id, command, aggregatedOutput: output.slice(-128000) }
+  if (result.is_error) {
+    const code = output.match(/^Exit code (\d+)/)?.[1]
+    return { ...item, status: 'failed', ...(code ? { exitCode: Number(code) } : {}) }
+  }
+  if (detail?.backgroundTaskId || detail?.interrupted) return { ...item, status: '완료 여부 미확인' }
+  return { ...item, status: 'completed', exitCode: 0 }
+}
 export function runClaude(
   cwd: string,
   choice: Choice,
   prompt: string,
   signal: AbortSignal,
-  opts?: { id: string; resume: boolean; access: Access; instructions: string; event: (item: Payload) => void }
+  opts?: {
+    id: string
+    resume: boolean
+    access: Access
+    instructions: string
+    event: (item: Payload, started?: boolean) => void
+  }
 ) {
   signal.throwIfAborted()
   const args = claudeArgs(
@@ -126,6 +145,7 @@ export function runClaude(
     const child = spawn(cli, args, { cwd, windowsHide: true, signal, stdio: ['pipe', 'pipe', 'pipe'] })
     const timer = opts ? undefined : setTimeout(() => child.kill(), 150000)
     const changes = new Map<string, { path: string; kind: 'write' | 'update' }>()
+    const commands = new Map<string, string>()
     let answer = '',
       denied = false,
       success = false,
@@ -147,7 +167,15 @@ export function runClaude(
         for (const block of data.message?.content || []) {
           if (block.type === 'text')
             opts.event({ type: 'agentMessage', id: 'partial' + seq++, phase: 'commentary', text: block.text })
-          if (block.type === 'tool_use') {
+          if (
+            block.type === 'tool_use' &&
+            block.name === 'Bash' &&
+            typeof block.input?.command === 'string'
+          ) {
+            const command = block.input.command
+            commands.set(block.id, command)
+            opts.event({ type: 'commandExecution', id: block.id, command, status: '실행 중' }, true)
+          } else if (block.type === 'tool_use') {
             if (['Write', 'Edit'].includes(block.name) && typeof block.input?.file_path === 'string')
               changes.set(block.id, {
                 path: block.input.file_path,
@@ -164,6 +192,12 @@ export function runClaude(
       if (data.type === 'user' && opts && Array.isArray(data.message?.content)) {
         for (const result of data.message.content) {
           if (result.type !== 'tool_result') continue
+          const command = commands.get(result.tool_use_id)
+          if (command !== undefined) {
+            commands.delete(result.tool_use_id)
+            opts.event(commandResult(result.tool_use_id, command, result, data.tool_use_result))
+            continue
+          }
           const change = changes.get(result.tool_use_id)
           changes.delete(result.tool_use_id)
           if (change && !result.is_error)

@@ -18,7 +18,7 @@ import { parseAssessment, issue } from '../server/assessment.ts'
 import { fake, complete, flush, job } from './fixture.ts'
 import { SignIn, emptyAccounts, authLink } from '../server/accounts.ts'
 import { pressure } from '../server/memory.ts'
-import { claudeArgs } from '../server/claude.ts'
+import { claudeArgs, commandResult } from '../server/claude.ts'
 
 const clear = JSON.stringify({
   summary: '근거 확인 완료',
@@ -644,7 +644,41 @@ test('Claude and Codex can work on the same job, remain separate on handoff and 
     resume: true,
   })
   assert.ok(args.includes('--resume'))
-  assert.ok(!args.join(' ').match(/bypass|Bash|Write|Edit/))
+  assert.ok(!args.join(' ').match(/bypass|auto|Bash|Write|Edit/))
+  const writing = claudeArgs(
+    { agent: 'claude', model: 'opus', effort: '' },
+    'workspace-write',
+    'instructions',
+    {
+      id: 'test',
+      resume: false,
+    }
+  )
+  assert.equal(writing[writing.indexOf('--permission-mode') + 1], 'auto')
+  assert.match(writing[writing.indexOf('--tools') + 1], /\bBash\b/)
+  // 명령은 미리 허용하지 않고 auto mode의 판단을 거친다.
+  assert.ok(
+    !writing
+      .slice(writing.indexOf('--allowedTools'))
+      .join(' ')
+      .match(/Bash|bypass/)
+  )
+  const review = claudeArgs({ agent: 'claude', model: 'opus', effort: '' }, 'workspace-write', 'instructions')
+  assert.equal(review[review.indexOf('--permission-mode') + 1], 'dontAsk')
+  assert.equal(review[review.indexOf('--tools') + 1], '')
+})
+test('Claude command results keep exit codes and never report unfinished commands as passed', () => {
+  const run = (result: object, detail?: object) => {
+    const { status, exitCode } = commandResult('a', 'npm test', result, detail)
+    return [status, exitCode]
+  }
+  assert.deepEqual(run({ content: 'ok' }), ['completed', 0])
+  assert.deepEqual(run({ content: [{ type: 'text', text: 'Exit code 2\nfail' }], is_error: true }), [
+    'failed',
+    2,
+  ])
+  assert.deepEqual(run({ content: 'Permission denied', is_error: true }), ['failed', undefined])
+  assert.equal(run({ content: 'moved' }, { backgroundTaskId: 'b' })[1], undefined)
 })
 test('review failure and missing evidence never advance dependencies until verified', async (ctx) => {
   const { board, cwd } = await fixture(ctx, {

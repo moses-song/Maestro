@@ -1217,7 +1217,8 @@ export class Board {
       t.started = true
       this.remember(t)
       this.save()
-      const push = (item: Payload) => this.event('item/completed', { threadId, turnId, item })
+      const push = (item: Payload, started = false) =>
+        this.event(started ? 'item/started' : 'item/completed', { threadId, turnId, item })
       push({ type: 'userMessage', id: 'user-' + turnId, content: [{ type: 'text', text: run.input }] })
       const answer = await this.claudeRunner(
         t.cwd,
