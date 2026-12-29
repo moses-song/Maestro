@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { Board } from '../server/board.ts'
+import { claudeAlias } from '../server/claude.ts'
 import { ClaudeHistory } from '../server/claude-history.ts'
 import { diskCase } from '../server/wsl.ts'
 import type { Saved } from '../server/store.ts'
@@ -271,6 +272,11 @@ test('sessions without a request are skipped and long histories load in pages', 
   const first = await board.history(id, last.more!)
   assert.deepEqual([last.data.length, first.data.length, first.more], [60, 40, null])
   assert.equal(first.data[0].text, '질문 0')
+})
+test('recorded model names map to the choices in the model list', () => {
+  assert.equal(claudeAlias('claude-fable-5-2'), 'fable')
+  assert.equal(claudeAlias('claude-opus-5-6'), 'opus')
+  assert.equal(claudeAlias('gpt-test'), 'gpt-test')
 })
 test('a missing history folder leaves the board connected', async () => {
   assert.deepEqual(await new ClaudeHistory(join(tmpdir(), randomUUID())).list([]), [])

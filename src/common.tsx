@@ -77,7 +77,7 @@ export const efforts: Record<string, string> = {
   max: '최대',
 }
 export const modelName = (name: string) =>
-  ['sonnet', 'opus', 'haiku'].includes(name)
+  ['sonnet', 'opus', 'fable', 'haiku'].includes(name)
     ? 'Claude ' + name[0].toUpperCase() + name.slice(1)
     : name
       ? name

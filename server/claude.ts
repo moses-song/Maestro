@@ -8,7 +8,7 @@ import type { Payload } from './codex.ts'
 
 const native = join(homedir(), '.local', 'bin', process.platform === 'win32' ? 'claude.exe' : 'claude')
 const cli = process.env.CLAUDE_BIN || (existsSync(native) ? native : 'claude')
-export const claudeModels: Model[] = ['sonnet', 'opus', 'haiku'].map((id) => ({
+export const claudeModels: Model[] = ['sonnet', 'opus', 'fable', 'haiku'].map((id) => ({
   agent: 'claude',
   id,
   name: 'Claude ' + id[0].toUpperCase() + id.slice(1),
