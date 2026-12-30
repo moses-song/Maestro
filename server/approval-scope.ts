@@ -103,8 +103,16 @@ function literalCommand(raw: string) {
   const ps =
     /^(?:"([^"]+)"|([^ '"\t]+)) +(?:-NoLogo +)?-NoProfile +(?:-NonInteractive +)?-Command +(.+)$/i.exec(text)
   if (ps && windows) {
-    const exe = (ps[1] || ps[2]).toLowerCase()
+    // Codex can escape the backslashes in its Windows command display.
+    const exe = (ps[1] || ps[2]).toLowerCase().replaceAll('\\\\', '\\')
+    const apps = join(process.env.ProgramFiles || 'C:\\Program Files', 'WindowsApps').toLowerCase() + '\\'
+    const codex =
+      exe.startsWith(apps) &&
+      /^openai\.codexprimaryruntime\.v\d+(?:-\d+)+_\d+(?:\.\d+){3}_(?:x64|arm64)__3k8sg7r9htsxt\\dependencies\\native\\powershell\\pwsh\.exe$/.test(
+        exe.slice(apps.length)
+      )
     if (
+      !codex &&
       ![
         join(
           process.env.SystemRoot || 'C:\\Windows',
@@ -117,7 +125,7 @@ function literalCommand(raw: string) {
       ].some((p) => p.toLowerCase() === exe)
     )
       return
-    text = ps[3].replace(/^"([^"]+)"$/, '$1')
+    text = ps[3].replace(/^(?:"([^"]+)"|'([^']+)')$/, '$1$2')
   } else if (!windows) {
     text = text.replace(/^\/(?:usr\/)?bin\/(?:ba|z)?sh -c '([^']+)'$/, '$1')
     if (text.includes('\\')) return
@@ -130,6 +138,21 @@ function literalCommand(raw: string) {
     args.push(hit[1] || hit[2] || hit[3])
   }
   return args
+}
+
+export function gitOperation(command: string) {
+  const args = literalCommand(command)
+  if (!args || args[0] !== 'git' || args.some((arg) => arg.includes(' '))) return
+  if (args.join(' ') === 'git ls-remote origin refs/heads/main') return 'lookup'
+  if (args[1] !== 'pull' || args.at(-2) !== 'origin') return
+  if (!['main', 'refs/heads/main:refs/heads/main'].includes(args.at(-1)!)) return
+  const flags = args.slice(2, -2)
+  if (
+    flags.includes('--ff-only') &&
+    new Set(flags).size === flags.length &&
+    flags.every((flag) => ['--ff-only', '--no-rebase', '--autostash', '--no-tags'].includes(flag))
+  )
+    return 'pull'
 }
 
 export function newFolder(root: string, cwd: string, command: string) {

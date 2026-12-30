@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { decideApproval, filesystemRegistration, type Decision } from './approvals.ts'
+import { approvalLookup, decideApproval, type Decision } from './approvals.ts'
 import { ResultFiles } from './result-files.ts'
 import { heldMessage, isWriterConflict, resumeOrContinue, WriterBlocked } from './continuation.ts'
 import { realpathSync, statSync } from 'node:fs'
@@ -239,6 +239,7 @@ export class Board {
       approvalPolicyAvailable: true,
       reviewEvidenceAvailable: true,
       gitReviewAvailable: true,
+      scopedGitApprovalAvailable: true,
       reviewTransferAvailable: true,
       connected: this.connected,
       connecting: false,
@@ -1587,18 +1588,16 @@ export class Board {
     }
     const plan = decideApproval(t, method, p, run.items.get(p.itemId))
     if (!plan) return this.rpc.fail(id)
-    if (
-      plan.action === 'ask' &&
-      t.approvalMode === 'delegate' &&
-      plan.kind === 'plugin' &&
-      p.serverName === 'filesystem'
-    ) {
+    const lookup = approvalLookup(this.rpc, t, p, plan)
+    if (lookup) {
       run.lookups.add(id)
-      void filesystemRegistration(this.rpc, p.threadId).then((registration) => {
+      void lookup.then((evidence) => {
         if (!run.lookups.delete(id) || this.runs.get(t.id) !== run) return
         if (run.cancelling || run.securityStop || t.checking || p.turnId !== run.turn)
           return this.rpc.respond(id, plan.no)
-        const checked = registration && decideApproval(t, method, p, undefined, registration)
+        const checked =
+          evidence &&
+          decideApproval(t, method, p, run.items.get(p.itemId), evidence.registration, evidence.git)
         this.applyDecision(run, id, p, checked || plan)
       })
       return

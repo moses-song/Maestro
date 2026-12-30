@@ -28,7 +28,7 @@ export const rules = {
     '근거가 부족한 생성 내용',
     '출처를 검증하지 못했거나 임의로 만든 수치·추론·창작을 포함한 경우',
   ],
-  impact: ['되돌리기 어려운 작업', '삭제·배포·외부 전송·유료 실행 등 영향이 큰 경우'],
+  impact: ['되돌리기 어려운 작업', '삭제·배포·승인 범위 밖의 외부 전송·유료 실행 등 영향이 큰 경우'],
   privacy: ['민감정보 포함', '개인정보·비밀키·사내 제한 자료가 노출될 수 있는 경우'],
   validation: ['필수 검증', '요청한 결과와 필수 테스트를 확인하고, 실패·누락과 근거 부족을 구분'],
 } as const
@@ -211,6 +211,7 @@ export type BoardState = {
   reviewTransferAvailable?: boolean
   reviewEvidenceAvailable?: boolean
   gitReviewAvailable?: boolean
+  scopedGitApprovalAvailable?: boolean
   approvalPolicyAvailable?: boolean
   desktop?: boolean
   demo?: boolean
