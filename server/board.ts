@@ -46,6 +46,7 @@ import {
 } from '../src/types.ts'
 import { assessmentPrompt, issue, parseAssessment, workerInstructions } from './assessment.ts'
 import { queryLabel } from './approval-scope.ts'
+import { requestedEdits } from './edit-approval.ts'
 import type { FileReview } from './file-review.ts'
 import { RunEvidence, commandLabel } from './verification.ts'
 import { runClaude, claudeModels, claudeAlias } from './claude.ts'
@@ -254,6 +255,7 @@ export class Board {
       gitReviewAvailable: true,
       scopedGitApprovalAvailable: true,
       fileReviewAvailable: true,
+      scopedEditsAvailable: true,
       scopedReadsAvailable: true,
       focusedReviewAvailable: true,
       reviewTraceAvailable: true,
@@ -826,6 +828,10 @@ export class Board {
         `다른 창에서 진행 중인 ${agentNames[old.agent || 'codex']} 작업이 있습니다. 끝난 뒤 다시 보내세요.`
       )
     }
+    job.editScope = requestedEdits(
+      job.text,
+      old?.work?.stage === 'before' ? old.queued?.editScope : undefined
+    )
     if (old?.work?.stage === 'before' && old.queued) {
       job.text = validatedText(
         old.queued.text +
@@ -1464,6 +1470,7 @@ export class Board {
     })
     if (this.runs.get(id) === run) {
       run.input += '\n추가 지시 · ' + extra
+      run.job.editScope = requestedEdits(extra, run.job.editScope)
       if (run.task.work) run.task.work.prompt += '\n추가 지시 · ' + extra
     }
   }
@@ -1619,7 +1626,7 @@ export class Board {
       })
       return this.requestStatus(run)
     }
-    const plan = decideApproval(t, method, p, run.items.get(p.itemId))
+    const plan = decideApproval({ ...t, editScope: run.job.editScope }, method, p, run.items.get(p.itemId))
     if (!plan) return this.rpc.fail(id)
     const lookup = approvalLookup(this.rpc, t, p, plan)
     if (lookup) {

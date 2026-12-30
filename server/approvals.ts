@@ -1,15 +1,8 @@
 import { isAbsolute } from 'node:path'
-import type { ApprovalRecord, Task } from '../src/types.ts'
+import type { ApprovalRecord, Prompt, Task } from '../src/types.ts'
 import type { Payload, Transport } from './codex.ts'
-import {
-  gitOperation,
-  inProject,
-  projectQuery,
-  newFolder,
-  onlyKeys,
-  ordinaryContent,
-  projectReads,
-} from './approval-scope.ts'
+import { gitOperation, inProject, projectQuery, newFolder, onlyKeys, projectReads } from './approval-scope.ts'
+import { fileApproval } from './edit-approval.ts'
 import { trustedGitOperation } from './git-approval.ts'
 import { operationReview } from './operation-review.ts'
 
@@ -90,25 +83,6 @@ export function approvalLookup(
     return filesystemRegistration(rpc, p.threadId).then((registration) => registration && { registration })
 }
 
-function safeAdd(task: Task, changes: unknown) {
-  return (
-    task.access === 'workspace-write' &&
-    Array.isArray(changes) &&
-    changes.length > 0 &&
-    changes.length <= 10 &&
-    changes.every(
-      (c) =>
-        onlyKeys(c, ['path', 'kind', 'diff']) &&
-        onlyKeys(c.kind, ['type']) &&
-        c.kind.type === 'add' &&
-        typeof c.diff === 'string' &&
-        c.diff.length <= 64000 &&
-        ordinaryContent(c.diff) &&
-        inProject(task.cwd, c.path, 'new')
-    )
-  )
-}
-
 function permissionShape(profile: unknown) {
   if (!onlyKeys(profile, ['network', 'fileSystem'])) return false
   const { network, fileSystem: fs } = profile
@@ -142,7 +116,7 @@ function permissionShape(profile: unknown) {
 }
 
 export function decideApproval(
-  task: Task,
+  task: Task & Pick<Prompt, 'editScope'>,
   method: string,
   p: Payload,
   item?: Payload,
@@ -179,7 +153,9 @@ export function decideApproval(
               p.grantRoot,
               changes
                 ?.map((c: Payload) =>
-                  [c.kind?.type, c.path, c.kind?.move_path, c.diff].filter(Boolean).join('\n')
+                  [c.kind?.type, c.path, c.kind?.movePath ?? c.kind?.move_path, c.diff]
+                    .filter(Boolean)
+                    .join('\n')
                 )
                 .join('\n') || p.itemId,
             ]
@@ -277,9 +253,20 @@ export function decideApproval(
   if (typeof p.itemId !== 'string' || !p.itemId)
     return decide('ask', '실행 항목 식별자를 확인할 수 없습니다.')
   if (file) {
-    if (!p.grantRoot && safeAdd(task, changes))
-      return decide('allow', '기존 파일을 덮어쓰지 않고 새 텍스트 문서를 만듭니다.')
-    return decide('ask', '변경 대상과 기존 파일에 미칠 영향을 확인하세요.')
+    if (p.grantRoot != null || (p.cwd != null && p.cwd !== task.cwd))
+      return decide('ask', '개별 파일 외에 요청한 폴더 권한이나 실행 위치를 확인하세요.')
+    if (!changes || (item?.id != null && item.id !== p.itemId))
+      return decide('ask', '이 요청과 일치하는 파일 변경 내용을 확인할 수 없습니다.')
+    const reason = fileApproval(task, changes, task.editScope)
+    if (reason) return decide('allow', reason)
+    return decide(
+      'ask',
+      task.access !== 'workspace-write'
+        ? '읽기 전용 업무에서 파일 변경을 요청했습니다.'
+        : !task.editScope && changes.some((c: Payload) => c.kind?.type === 'update')
+          ? '이번 업무 지시에서 기존 파일 수정 요청을 확인하지 못했습니다.'
+          : '수정 지시 범위 밖이거나 이동·삭제, 보호 대상 등 직접 확인할 파일 변경이 있습니다.'
+    )
   }
   if (typeof p.cwd !== 'string' || !isAbsolute(p.cwd) || !inProject(task.cwd, p.cwd, 'list'))
     return decide('ask', '프로젝트 안의 실행 위치인지 확인하세요.')
@@ -303,10 +290,10 @@ export function decideApproval(
         'ask',
         '조회 대상 중 작업 폴더 안의 일반 파일·폴더로 확인할 수 없는 경로나 보호 대상이 있습니다.'
       )
-    if (query === 'local') return decide('allow', '작업 폴더의 위치·목록 또는 확인된 파일 읽기·검색입니다.')
+    if (query === 'local') return decide('allow', '작업 폴더 안에서 목록·경로·파일 조회와 검색만 수행합니다.')
     if (query === 'localGit') {
       if (verifiedGit === 'localGit')
-        return decide('allow', '저장소 설정을 확인한 로컬 Git 상태·변경 요약 조회입니다.')
+        return decide('allow', '저장소 설정과 각 명령을 확인한 로컬 Git·파일 조회입니다.')
       return {
         ...decide(
           'ask',
@@ -316,7 +303,7 @@ export function decideApproval(
       }
     }
     if (task.access === 'workspace-write' && newFolder(task.cwd, p.cwd, p.command))
-      return decide('allow', '작업 폴더 안에 새 빈 폴더 하나만 만듭니다.')
+      return decide('allow', '작업 폴더 안에 하위 폴더만 만듭니다.')
     const operation = p.cwd === task.cwd && gitOperation(p.command)
     if (operation && (operation === 'lookup' || task.access === 'workspace-write')) {
       if (operation === verifiedGit)
@@ -334,6 +321,6 @@ export function decideApproval(
   }
   return decide(
     'ask',
-    '자동 승인할 수 있는 단순 조회로 확인되지 않았습니다. 명령 옵션, 복합 실행 또는 변경 범위를 확인하세요.'
+    '명령에 자동 승인 범위 밖의 동작이나 권한이 있습니다. 실제 실행 내용과 대상을 확인하세요.'
   )
 }

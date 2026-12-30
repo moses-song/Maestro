@@ -70,7 +70,7 @@ function ordinaryText(path: string, stat: Stats) {
 export function inProject(
   root: string,
   value: unknown,
-  kind: 'read' | 'list' | 'new' | 'either' | 'metadata' | 'folder'
+  kind: 'read' | 'list' | 'new' | 'either' | 'metadata' | 'folder' | 'exists' | 'edit'
 ) {
   if (typeof value !== 'string' || !value || value.length > 2048 || value !== value.trim()) return false
   if (root === parse(root).root || root === homedir() || !isAbsolute(root)) return false
@@ -91,26 +91,34 @@ export function inProject(
   if (isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep)) return false
   const parts = rel ? rel.split(sep) : []
   const rootIgnore = kind === 'read' && rel === '.gitignore'
+  if (kind === 'edit' && instructions.test(basename(target))) return false
   if (parts.length > 48 || (!rootIgnore && parts.some((part) => reserved.test(part) || /[. ]$/.test(part))))
     return false
   try {
     if (realpathSync.native(root) !== root) return false
     let path = root
-    const fresh = kind === 'new' || kind === 'folder'
+    const fresh = kind === 'new'
     for (const part of fresh ? parts.slice(0, -1) : parts) {
       path = join(path, part)
-      if (lstatSync(path).isSymbolicLink() || realpathSync.native(path) !== path) return false
+      const entry = lstatSync(path, { throwIfNoEntry: false })
+      // A missing subtree is normal for Test-Path and recursive directory creation.
+      // All existing ancestors must still be real directories in this workspace.
+      if (!entry) return kind === 'folder' || kind === 'exists'
+      if (entry.isSymbolicLink() || realpathSync.native(path) !== path) return false
+      if (path !== target && !entry.isDirectory()) return false
     }
     if (fresh) {
       return (
-        (kind === 'folder' || /\.(?:md|txt)$/i.test(target)) &&
+        /\.(?:md|txt)$/i.test(target) &&
         !instructions.test(basename(target)) &&
         !lstatSync(target, { throwIfNoEntry: false }) &&
         lstatSync(path).isDirectory()
       )
     }
     const stat = lstatSync(target)
-    if (stat.isDirectory()) return kind !== 'read'
+    if (stat.isDirectory()) return kind !== 'read' && kind !== 'edit'
+    if (kind === 'folder') return false
+    if (kind === 'exists') return stat.isFile()
     if (kind === 'metadata') return stat.isFile() && stat.nlink === 1
     return kind !== 'list' && ordinaryText(target, stat)
   } catch {
@@ -123,7 +131,7 @@ export function inProject(
 function literalBody(raw: string) {
   if (
     raw.length > 4096 ||
-    /[\x00-\x09\x0b\x0c\x0e-\x1f\x7f$&;<>!^{}#*?~\[\]\x60\u2028\u2029]|\r(?!\n)/.test(raw)
+    /[\x00-\x09\x0b\x0c\x0e-\x1f\x7f$<>!^{}#*?~\[\]\x60\u2028\u2029]|\r(?!\n)/.test(raw)
   )
     return
   let text = raw.trim()
@@ -156,7 +164,7 @@ function literalBody(raw: string) {
       return
     text = /^'(?:[^']|'"'"')+'$/.test(ps[3])
       ? ps[3].slice(1, -1).replaceAll(`'"'"'`, "'")
-      : ps[3].replace(/^"([^"]+)"$/, '$1')
+      : ps[3].replace(/^"((?:[^"]|\\")*)"$/, (_, body: string) => body.replaceAll('\\"', '"'))
   } else if (!windows) {
     text = text.replace(/^\/(?:usr\/)?bin\/(?:ba|z)?sh -c '([^']+)'$/, '$1')
     if (text.includes('\\')) return
@@ -165,7 +173,7 @@ function literalBody(raw: string) {
 }
 
 function literalCommand(raw: string) {
-  if (/[\r\n]/.test(raw)) return
+  if (/[\r\n;&]/.test(raw)) return
   const body = literalBody(raw)
   return body && literalArgs(body)
 }
@@ -207,13 +215,53 @@ export function gitOperation(command: string) {
     return 'pull'
 }
 
+function statements(command: string) {
+  const body = literalBody(command)
+  if (!body) return
+  const lines = body
+    .split(/\r?\n|;|&&/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+  if (lines.length && lines.length <= 32) return lines
+}
+
+function projectTarget(root: string, cwd: string, path: string, kind: ReadTarget['kind'] | 'folder') {
+  if (
+    path.split(/[\\/]/).includes('..') ||
+    path !== path.trim() ||
+    path.startsWith('\\') ||
+    path.startsWith('//') ||
+    /^[a-z]:[^\\/]/i.test(path)
+  )
+    return false
+  return inProject(root, isAbsolute(path) ? path : join(cwd, path), kind)
+}
+
 export function newFolder(root: string, cwd: string, command: string) {
-  const args = literalCommand(command)
-  if (!args || args.length < 2) return false
-  const path = args.pop()!
-  const verb = args.join(' ').toLowerCase()
-  if (!['mkdir', 'new-item -itemtype directory -path'].includes(verb)) return false
-  return /^[\p{L}\p{N}_][\p{L}\p{N}_ -]{0,79}$/u.test(path) && inProject(root, join(cwd, path), 'folder')
+  const lines = statements(command)
+  if (!lines) return false
+  return lines.every((line) => {
+    const args = literalArgs(line.replace(/ +\| *Out-Null$/i, ''), true)
+    const verb = args?.shift()?.toLowerCase()
+    if (!args || (verb !== 'mkdir' && verb !== 'new-item')) return false
+    let directory = verb === 'mkdir'
+    const paths: string[] = []
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i].toLowerCase()
+      if (
+        (arg === '-itemtype' || arg === '-type') &&
+        !directory &&
+        args[i + 1]?.toLowerCase() === 'directory'
+      ) {
+        directory = true
+        i++
+      } else if (arg === '-force' || arg === '-path' || (verb === 'mkdir' && arg === '-p')) {
+        continue
+      } else if (arg.startsWith('-')) return false
+      else paths.push(args[i])
+    }
+    return directory && paths.length > 0 && paths.every((path) => projectTarget(root, cwd, path, 'folder'))
+  })
 }
 
 // Only permit fixed output projections. Expressions, redirects and arbitrary
@@ -260,7 +308,7 @@ function localGit(args: string[]) {
   }
 }
 
-type ReadTarget = { path: string; kind: 'read' | 'list' | 'metadata' }
+type ReadTarget = { path: string; kind: 'read' | 'list' | 'metadata' | 'exists' }
 function fileTargets(args: string[]) {
   if (!args.length || args.some((arg) => arg.startsWith('-'))) return
   return args.map((path) => ({ path, kind: 'read' as const }))
@@ -269,8 +317,16 @@ function fileTargets(args: string[]) {
 function query(text: string): ReadTarget[] | 'git' | undefined {
   const [source, ...pipes] = text.split('|').map((part) => part.trim())
   if (pipes.length > 1 || pipes.some((pipe) => !projection(pipe))) return
-  if (source === 'git log -1 --format="%H %P" HEAD') return 'git'
-  const tokens = literalArgs(source, /^(?:Get-Content|Select-String) +/i.test(source))
+  if (
+    /^git +log +(?:-[1-9]\d? +)?(?:--format=(?:"%[Hh] %[Pps]"|'%[Hh] %[Pps]')|--oneline)(?: +HEAD)?$/.test(
+      source
+    )
+  )
+    return 'git'
+  const tokens = literalArgs(
+    source,
+    /^(?:Get-Content|Select-String|Get-ChildItem|Get-Item|Test-Path|Resolve-Path) +/i.test(source)
+  )
   if (!tokens?.length) return
   const [name, ...args] = tokens
   const tool = name.toLowerCase()
@@ -334,14 +390,13 @@ function query(text: string): ReadTarget[] | 'git' | undefined {
   if (search && !pattern) return
   if (read || search) return fileTargets(paths)
   if (!paths.length) return list ? [] : undefined
-  if (paths.length === 1) return [{ path: paths[0], kind: list ? 'list' : 'metadata' }]
+  const kind = list ? 'list' : tool === 'test-path' ? 'exists' : 'metadata'
+  return paths.map((path) => ({ path, kind }))
 }
 
 function queryShape(command: string) {
-  const body = literalBody(command)
-  if (!body) return
-  const lines = body.split(/\r?\n/).filter((line) => line.trim())
-  if (!lines.length || lines.length > 12) return
+  const lines = statements(command)
+  if (!lines) return
   let git = false
   const targets: ReadTarget[] = []
   for (const line of lines) {
@@ -350,7 +405,7 @@ function queryShape(command: string) {
     if (request === 'git') git = true
     else targets.push(...request)
   }
-  if (targets.length > 12) return
+  if (targets.length > 32) return
   return { git, targets }
 }
 
@@ -367,13 +422,7 @@ export function projectQuery(root: string, cwd: string, command: string) {
   const { git, targets } = shape
   if (git && cwd !== root) return
   for (const { path, kind } of targets) {
-    if (
-      path.split(/[\\/]/).includes('..') ||
-      path !== path.trim() ||
-      path.startsWith('\\') ||
-      !inProject(root, isAbsolute(path) ? path : join(cwd, path), kind)
-    )
-      return 'restricted'
+    if (!projectTarget(root, cwd, path, kind)) return 'restricted'
   }
   return git ? 'localGit' : 'local'
 }
@@ -388,9 +437,11 @@ export function onlyKeys(value: unknown, names: string[]): value is Payload {
 }
 
 export function projectReads(root: string, permissions: Payload) {
-  if (!onlyKeys(permissions, ['fileSystem', 'network']) || permissions.network != null) return false
-  const fs = permissions.fileSystem
-  if (!onlyKeys(fs, ['read', 'write', 'entries'])) return false
+  if (!onlyKeys(permissions, ['fileSystem', 'network'])) return false
+  const { fileSystem: fs, network } = permissions
+  if (network != null && (!onlyKeys(network, ['enabled']) || network.enabled !== false)) return false
+  if (!onlyKeys(fs, ['read', 'write', 'entries', 'globScanMaxDepth']) || fs.globScanMaxDepth != null)
+    return false
   const { read, write, entries } = fs
   if (write != null && (!Array.isArray(write) || write.length)) return false
   const safe = (path: unknown) =>

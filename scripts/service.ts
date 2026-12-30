@@ -54,6 +54,7 @@ async function restartWhenIdle(
     | 'gitReviewAvailable'
     | 'scopedGitApprovalAvailable'
     | 'fileReviewAvailable'
+    | 'scopedEditsAvailable'
     | 'scopedReadsAvailable'
     | 'focusedReviewAvailable'
     | 'reviewTraceAvailable'
@@ -109,7 +110,9 @@ async function restartWhenIdle(
   console.log('Dashboard stayed busy. No running work was interrupted.')
 }
 try {
-  if (process.argv[2] === 'apply-file-review') {
+  if (process.argv[2] === 'apply-scoped-edits') {
+    await restartWhenIdle('scopedEditsAvailable')
+  } else if (process.argv[2] === 'apply-file-review') {
     await restartWhenIdle('fileReviewAvailable')
   } else if (process.argv[2] === 'apply-scoped-reads') {
     await restartWhenIdle('scopedReadsAvailable')
