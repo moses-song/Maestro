@@ -37,6 +37,7 @@ import { diskCase, localPath } from './wsl.ts'
 import {
   agentNames,
   defaults,
+  ruleTitle,
   rules,
   skippable,
   type Assessment,
@@ -44,6 +45,7 @@ import {
   type Finding,
 } from '../src/types.ts'
 import { assessmentPrompt, issue, parseAssessment, workerInstructions } from './assessment.ts'
+import { queryLabel } from './approval-scope.ts'
 import { RunEvidence, commandLabel } from './verification.ts'
 import { runClaude, claudeModels, claudeAlias } from './claude.ts'
 import type { ClaudeSessions } from './claude-history.ts'
@@ -252,6 +254,7 @@ export class Board {
       reviewEvidenceAvailable: true,
       gitReviewAvailable: true,
       scopedGitApprovalAvailable: true,
+      scopedReadsAvailable: true,
       focusedReviewAvailable: true,
       reviewTraceAvailable: true,
       reviewTransferAvailable: true,
@@ -1214,7 +1217,7 @@ export class Board {
           : first.code === 'validation'
             ? '핵심 결과 실패·누락'
             : first.code in rules
-              ? rules[first.code as keyof typeof rules][0]
+              ? ruleTitle(first.code as keyof typeof rules)
               : '추가 확인 필요',
         true
       )
@@ -1651,7 +1654,7 @@ export class Board {
   private applyDecision(run: Run, id: RpcId, p: Payload, plan: Decision) {
     const command =
       plan.kind === 'command' && typeof p.command === 'string'
-        ? commandLabel(p.command.slice(0, 16000))
+        ? commandLabel(p.command.slice(0, 16000)) || queryLabel(p.command)
         : undefined
     if (plan.action !== 'ask') {
       const allow = plan.action === 'allow'

@@ -28,7 +28,13 @@ export function ordinaryContent(text: string) {
 // Only inspect the requested regular file. Never add its contents to a prompt,
 // a decision record or an exception. Treat unreadable and binary data as unknown.
 function ordinaryText(path: string, stat: Stats) {
-  if (!stat.isFile() || stat.nlink !== 1 || stat.size > 512 * 1024 || !dataFile.test(path)) return false
+  if (
+    !stat.isFile() ||
+    stat.nlink !== 1 ||
+    stat.size > 512 * 1024 ||
+    (!dataFile.test(path) && basename(path) !== '.gitignore')
+  )
+    return false
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
     const current = fstatSync(fd)
@@ -42,7 +48,18 @@ function ordinaryText(path: string, stat: Stats) {
     const bytes = Buffer.alloc(stat.size + 1)
     if (readSync(fd, bytes) !== stat.size) return false
     const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, stat.size))
-    return ordinaryContent(text)
+    // Keep checking literal values. A TS type, a same-name property reference,
+    // and words in a regular expression's alternatives carry no value themselves.
+    // Only normalize code reads, never new documents or change requests.
+    const inspected = /\.tsx?$/i.test(path)
+      ? text
+          .replace(/(?<=[/|])[가-힣]+(?=[|/])/g, '')
+          .replace(
+            /\b(token|password|api_?key|secret)\s*:\s*(?:string|[a-zA-Z_]\w*\.\1)(?=\s*[,;}])|\btoken\s*===?\s*(?=[a-zA-Z_]\w*\.token\b)|\bconst\s+token\s*=\s*randomUUID\(\)(?=[;\r\n]|$)/gi,
+            ''
+          )
+      : text
+    return ordinaryContent(inspected)
   } finally {
     closeSync(fd)
   }
@@ -73,7 +90,9 @@ export function inProject(
   const rel = relative(root, target)
   if (isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep)) return false
   const parts = rel ? rel.split(sep) : []
-  if (parts.length > 48 || parts.some((part) => reserved.test(part) || /[. ]$/.test(part))) return false
+  const rootIgnore = kind === 'read' && rel === '.gitignore'
+  if (parts.length > 48 || (!rootIgnore && parts.some((part) => reserved.test(part) || /[. ]$/.test(part))))
+    return false
   try {
     if (realpathSync.native(root) !== root) return false
     let path = root
@@ -101,11 +120,17 @@ export function inProject(
 
 // Parse only a small grammar of complete, literal commands. Codex commandActions
 // and the assistant's stated reason are display hints, never evidence of safety.
-function literalCommand(raw: string) {
-  if (raw.length > 4096 || /[\x00-\x1f\x7f$%&;|<>!^{}()#*?~\[\]\x60\u2028\u2029]/.test(raw)) return
+function literalBody(raw: string) {
+  if (
+    raw.length > 4096 ||
+    /[\x00-\x09\x0b\x0c\x0e-\x1f\x7f$&;<>!^{}#*?~\[\]\x60\u2028\u2029]|\r(?!\n)/.test(raw)
+  )
+    return
   let text = raw.trim()
   const ps =
-    /^(?:"([^"]+)"|([^ '"\t]+)) +(?:-NoLogo +)?-NoProfile +(?:-NonInteractive +)?-Command +(.+)$/i.exec(text)
+    /^(?:"([^"\r\n]+)"|([^ '"\s]+)) +(?:-NoLogo +)?-NoProfile +(?:-NonInteractive +)?-Command +([\s\S]+)$/i.exec(
+      text
+    )
   if (ps && windows) {
     // Codex can escape the backslashes in its Windows command display.
     const exe = (ps[1] || ps[2]).toLowerCase().replaceAll('\\\\', '\\')
@@ -129,17 +154,40 @@ function literalCommand(raw: string) {
       ].some((p) => p.toLowerCase() === exe)
     )
       return
-    text = ps[3].replace(/^(?:"([^"]+)"|'([^']+)')$/, '$1$2')
+    text = /^'(?:[^']|'"'"')+'$/.test(ps[3])
+      ? ps[3].slice(1, -1).replaceAll(`'"'"'`, "'")
+      : ps[3].replace(/^"([^"]+)"$/, '$1')
   } else if (!windows) {
     text = text.replace(/^\/(?:usr\/)?bin\/(?:ba|z)?sh -c '([^']+)'$/, '$1')
     if (text.includes('\\')) return
   }
+  return text
+}
+
+function literalCommand(raw: string) {
+  if (/[\r\n]/.test(raw)) return
+  const body = literalBody(raw)
+  return body && literalArgs(body)
+}
+
+function literalArgs(text: string, pathList = false) {
   const args: string[] = []
-  const token = /(?:"([\p{L}\p{N} ._:/\\-]+)"|'([\p{L}\p{N} ._:/\\-]+)'|([\p{L}\p{N}._:/\\-]+))(?: +|$)/uy
-  while (token.lastIndex < text.length) {
-    const hit = token.exec(text)
+  const word = /(?:"([\p{L}\p{N} ._:/\\-]+)"|'([\p{L}\p{N} ._:/\\-]+)'|([\p{L}\p{N}._:/\\-]+))( *, *| +|$)/uy
+  while (word.lastIndex < text.length) {
+    const hit = word.exec(text)
     if (!hit || args.length >= 30) return
-    args.push(hit[1] || hit[2] || hit[3])
+    const arg = hit[1] || hit[2] || hit[3]
+    if (!hit[3] && arg.startsWith('-')) return
+    if (
+      hit[4].includes(',') &&
+      (!pathList ||
+        !args.length ||
+        arg.startsWith('-') ||
+        word.lastIndex === text.length ||
+        text[word.lastIndex] === '-')
+    )
+      return
+    args.push(arg)
   }
   return args
 }
@@ -168,29 +216,104 @@ export function newFolder(root: string, cwd: string, command: string) {
   return /^[\p{L}\p{N}_][\p{L}\p{N}_ -]{0,79}$/u.test(path) && inProject(root, join(cwd, path), 'folder')
 }
 
-export function localRead(root: string, cwd: string, command: string) {
-  if (!isAbsolute(cwd) || !inProject(root, cwd, 'list')) return false
-  const tokens = literalCommand(command)
-  if (!tokens?.length) return false
+// Only permit fixed output projections. Expressions, redirects and arbitrary
+// pipeline stages must not acquire the permissions of the source read.
+function projection(text: string) {
+  const range = /^Select-Object +-Index +\((\d{1,6})\.\.(\d{1,6})\)$/i.exec(text)
+  if (range) return Math.abs(Number(range[2]) - Number(range[1])) < 1000
+  return /^Select-Object +(?:(?:-Skip +\d{1,6} +)?-(?:First|Last) +\d{1,4}|(?:-Property +)?(?:Name|Length|LastWriteTime|FullName)(?:, *(?:Name|Length|LastWriteTime|FullName))*)$/i.test(
+    text
+  )
+}
+
+function localGit(args: string[]) {
+  const [op, ...rest] = args
+  switch (op) {
+    case 'status':
+      return rest.every((flag) =>
+        ['--short', '--branch', '-s', '-b', '-sb', '-bs', '--porcelain'].includes(flag)
+      )
+    case 'diff': {
+      const summaries = ['--stat', '--shortstat', '--name-only', '--name-status', '--numstat']
+      return (
+        rest.some((flag) => summaries.includes(flag)) &&
+        rest.every(
+          (flag) =>
+            summaries.includes(flag) ||
+            ['--staged', '--cached', '--no-ext-diff', '--no-textconv'].includes(flag)
+        )
+      )
+    }
+    case 'rev-parse':
+      return (
+        ['--show-toplevel', '--abbrev-ref HEAD', '--is-inside-work-tree'].includes(rest.join(' ')) ||
+        (rest.length > 0 && rest.every((ref) => ['HEAD', 'main', 'origin/main', 'FETCH_HEAD'].includes(ref)))
+      )
+    case 'branch':
+      return rest.join(' ') === '--show-current'
+    case 'ls-files':
+      return rest.every((flag) => ['--cached', '--modified', '--deleted'].includes(flag))
+    case 'rev-list':
+      return rest.length === 2 && rest[0] === '--count' && /^[a-f0-9]{7,40}\.\.HEAD$/i.test(rest[1])
+    default:
+      return false
+  }
+}
+
+type ReadTarget = { path: string; kind: 'read' | 'list' | 'metadata' }
+function fileTargets(args: string[]) {
+  if (!args.length || args.some((arg) => arg.startsWith('-'))) return
+  return args.map((path) => ({ path, kind: 'read' as const }))
+}
+
+function query(text: string): ReadTarget[] | 'git' | undefined {
+  const [source, ...pipes] = text.split('|').map((part) => part.trim())
+  if (pipes.length > 1 || pipes.some((pipe) => !projection(pipe))) return
+  if (source === 'git log -1 --format="%H %P" HEAD') return 'git'
+  const tokens = literalArgs(source, /^(?:Get-Content|Select-String) +/i.test(source))
+  if (!tokens?.length) return
   const [name, ...args] = tokens
   const tool = name.toLowerCase()
-  if (tool === 'pwd' || tool === 'get-location') return !args.length
+  if (tool === 'git') return localGit(args) ? 'git' : undefined
+  if (tool === 'pwd' || tool === 'get-location') return args.length ? undefined : []
   const list = ['ls', 'dir', 'get-childitem'].includes(tool)
-  const info = ['get-item', 'test-path'].includes(tool)
+  const info = ['get-item', 'test-path', 'resolve-path'].includes(tool)
   const read = ['get-content', 'cat', 'head', 'tail'].includes(tool)
-  if (!list && !info && !read) return false
-  let target = ''
+  const search = tool === 'select-string'
+  if (tool === 'rg' || tool === 'grep') {
+    if (tool === 'rg' && process.env.RIPGREP_CONFIG_PATH) return
+    while (args.length && ['-n', '-F', '-i', '-l', '--fixed-strings', '--line-number'].includes(args[0]))
+      args.shift()
+    if (args[0] === '--') args.shift()
+    if (!args.length || args.shift()!.startsWith('-')) return
+    return fileTargets(args)
+  }
+  if (!list && !info && !read && !search) return
+  let pattern = false
+  const paths: string[] = []
   for (let i = 0; i < args.length; i++) {
     const arg = args[i].toLowerCase()
     if (tool === 'ls' && /^-[alh1]{1,4}$/.test(arg)) continue
     if (tool === 'get-childitem' && ['-file', '-directory', '-name', '-force'].includes(arg)) continue
-    if (tool === 'get-content') {
-      if (arg === '-raw') continue
+    if (tool === 'get-content' || search) {
+      if (tool === 'get-content' && arg === '-raw') continue
       if (arg === '-encoding' && args[i + 1]?.toLowerCase() === 'utf8') {
         i++
         continue
       }
-      if (['-totalcount', '-first', '-tail'].includes(arg) && /^\d{1,4}$/.test(args[i + 1])) {
+      if (
+        tool === 'get-content' &&
+        ['-totalcount', '-first', '-tail'].includes(arg) &&
+        /^\d{1,4}$/.test(args[i + 1])
+      ) {
+        i++
+        continue
+      }
+    }
+    if (search) {
+      if (['-simplematch', '-casesensitive', '-list'].includes(arg)) continue
+      if (arg === '-pattern' && !pattern && args[i + 1] && !args[i + 1].startsWith('-')) {
+        pattern = true
         i++
         continue
       }
@@ -199,18 +322,60 @@ export function localRead(root: string, cwd: string, command: string) {
       i++
       continue
     }
-    if ((tool.startsWith('get-') || info) && ['-literalpath', '-path'].includes(arg) && args[i + 1]) continue
-    if (arg.startsWith('-') || target) return false
-    target = args[i]
+    if (tool === 'test-path' && arg === '-pathtype' && /^(?:leaf|container|any)$/i.test(args[i + 1])) {
+      i++
+      continue
+    }
+    if ((tool.startsWith('get-') || info || search) && ['-literalpath', '-path'].includes(arg) && args[i + 1])
+      continue
+    if (arg.startsWith('-')) return
+    paths.push(args[i])
   }
-  if (!target) return list
-  if (target.split(/[\\/]/).includes('..') || target !== target.trim() || target.startsWith('\\'))
-    return false
-  return inProject(
-    root,
-    isAbsolute(target) ? target : join(cwd, target),
-    list ? 'list' : info ? 'metadata' : 'read'
-  )
+  if (search && !pattern) return
+  if (read || search) return fileTargets(paths)
+  if (!paths.length) return list ? [] : undefined
+  if (paths.length === 1) return [{ path: paths[0], kind: list ? 'list' : 'metadata' }]
+}
+
+function queryShape(command: string) {
+  const body = literalBody(command)
+  if (!body) return
+  const lines = body.split(/\r?\n/).filter((line) => line.trim())
+  if (!lines.length || lines.length > 12) return
+  let git = false
+  const targets: ReadTarget[] = []
+  for (const line of lines) {
+    const request = query(line)
+    if (!request) return
+    if (request === 'git') git = true
+    else targets.push(...request)
+  }
+  if (targets.length > 12) return
+  return { git, targets }
+}
+
+// A label describes the command grammar only. It never grants permission
+// or records file names, search terms or the contents returned by the read.
+export function queryLabel(command: string) {
+  const shape = queryShape(command)
+  if (shape) return shape.git ? '로컬 Git 조회' : '파일·폴더 조회'
+}
+
+export function projectQuery(root: string, cwd: string, command: string) {
+  const shape = queryShape(command)
+  if (!shape) return
+  const { git, targets } = shape
+  if (git && cwd !== root) return
+  for (const { path, kind } of targets) {
+    if (
+      path.split(/[\\/]/).includes('..') ||
+      path !== path.trim() ||
+      path.startsWith('\\') ||
+      !inProject(root, isAbsolute(path) ? path : join(cwd, path), kind)
+    )
+      return 'restricted'
+  }
+  return git ? 'localGit' : 'local'
 }
 
 export function onlyKeys(value: unknown, names: string[]): value is Payload {

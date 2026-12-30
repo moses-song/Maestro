@@ -4,13 +4,13 @@ import type { Payload, Transport } from './codex.ts'
 import {
   gitOperation,
   inProject,
-  localRead,
+  projectQuery,
   newFolder,
   onlyKeys,
   ordinaryContent,
   projectReads,
 } from './approval-scope.ts'
-import { trustedGitOrigin } from './git-approval.ts'
+import { trustedGitOperation } from './git-approval.ts'
 import { operationReview } from './operation-review.ts'
 
 type Kind = ApprovalRecord['kind']
@@ -21,7 +21,7 @@ export type Decision = {
   detail: string
   yes: Payload
   no: Payload
-  verifyGit?: 'lookup' | 'pull'
+  verifyGit?: 'lookup' | 'pull' | 'localGit'
 }
 
 export const credentialTools = new Set(['mimikatz', 'sekurlsa'])
@@ -85,7 +85,7 @@ export function approvalLookup(
 ): Promise<{ git?: Decision['verifyGit']; registration?: Payload } | undefined> | undefined {
   if (plan.action !== 'ask' || task.approvalMode !== 'delegate') return
   const git = plan.verifyGit
-  if (git) return trustedGitOrigin(task.cwd, git).then((ok) => (ok ? { git } : undefined))
+  if (git) return trustedGitOperation(task.cwd, git).then((ok) => (ok ? { git } : undefined))
   if (plan.kind === 'plugin' && p.serverName === 'filesystem')
     return filesystemRegistration(rpc, p.threadId).then((registration) => registration && { registration })
 }
@@ -291,13 +291,30 @@ export function decideApproval(
   if (
     (p.kind == null || p.kind === 'command') &&
     !p.approvalId &&
-    !p.additionalPermissions &&
-    !p.proposedNetworkPolicyAmendments &&
+    (p.additionalPermissions == null || onlyKeys(p.additionalPermissions, [])) &&
+    (p.proposedNetworkPolicyAmendments == null ||
+      (Array.isArray(p.proposedNetworkPolicyAmendments) && !p.proposedNetworkPolicyAmendments.length)) &&
     !p.permissions &&
     (!item || (item.type === 'commandExecution' && item.command === p.command && item.cwd === p.cwd))
   ) {
-    if (localRead(task.cwd, p.cwd, p.command))
-      return decide('allow', '작업 폴더의 위치, 목록 또는 단일 파일 조회입니다.')
+    const query = projectQuery(task.cwd, p.cwd, p.command)
+    if (query === 'restricted')
+      return decide(
+        'ask',
+        '조회 대상 중 작업 폴더 안의 일반 파일·폴더로 확인할 수 없는 경로나 보호 대상이 있습니다.'
+      )
+    if (query === 'local') return decide('allow', '작업 폴더의 위치·목록 또는 확인된 파일 읽기·검색입니다.')
+    if (query === 'localGit') {
+      if (verifiedGit === 'localGit')
+        return decide('allow', '저장소 설정을 확인한 로컬 Git 상태·변경 요약 조회입니다.')
+      return {
+        ...decide(
+          'ask',
+          '로컬 Git 조회 중 별도 프로그램이 실행되지 않는지 저장소 설정을 확인할 수 없습니다.'
+        ),
+        verifyGit: query,
+      }
+    }
     if (task.access === 'workspace-write' && newFolder(task.cwd, p.cwd, p.command))
       return decide('allow', '작업 폴더 안에 새 빈 폴더 하나만 만듭니다.')
     const operation = p.cwd === task.cwd && gitOperation(p.command)
@@ -315,5 +332,8 @@ export function decideApproval(
       }
     }
   }
-  return decide('ask', '명령의 영향과 접근 범위를 확인하세요.')
+  return decide(
+    'ask',
+    '자동 승인할 수 있는 단순 조회로 확인되지 않았습니다. 명령 옵션, 복합 실행 또는 변경 범위를 확인하세요.'
+  )
 }
