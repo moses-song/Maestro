@@ -182,11 +182,20 @@ export function runClaude(
             commands.set(block.id, command)
             opts.event({ type: 'commandExecution', id: block.id, command, status: '실행 중' }, true)
           } else if (block.type === 'tool_use') {
-            if (['Write', 'Edit'].includes(block.name) && typeof block.input?.file_path === 'string')
-              changes.set(block.id, {
-                path: block.input.file_path,
-                kind: block.name === 'Edit' ? 'update' : 'write',
-              })
+            if (['Write', 'Edit'].includes(block.name) && typeof block.input?.file_path === 'string') {
+              const path = block.input.file_path
+              const kind = block.name === 'Edit' ? 'update' : 'write'
+              changes.set(block.id, { path, kind })
+              opts.event(
+                {
+                  type: 'fileChange',
+                  id: 'edit-' + block.id,
+                  status: 'inProgress',
+                  changes: [{ path, kind: { type: kind }, diff: '' }],
+                },
+                true
+              )
+            }
             opts.event({
               type: 'commandExecution',
               id: block.id,

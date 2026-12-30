@@ -306,18 +306,19 @@ export function Roles({
           </div>
         )}
       </div>
-      {(state.settings.review === 'rules' || reviewer) && (
+      {options.access === 'workspace-write' && (state.settings.review === 'rules' || reviewer) && (
         <p className="explain">
           {reviewer && lead !== reviewer.agent ? (
             <b>
-              다른 서비스에도 요청·첨부·결과와 직전 대화, 파일 경로·실행 결과·승인 판단 요약이
+              다른 서비스에도 요청·첨부와 직전 대화 일부, 파일 변경 전후 내용과 프로젝트 문맥이
               전달됩니다.{' '}
             </b>
           ) : null}
-          결과 판정에 모델을 한 번 더 호출합니다.
-          {options.access === 'workspace-write' && state.settings.review === 'rules'
-            ? ' 폴더 수정 전에도 한 번 확인합니다.'
-            : ''}
+          {(state.settings.checks ?? ruleKeys).includes('validation') &&
+            '파일을 만들거나 수정하면 검토 모델에 변경 전후 비교표를 보냅니다.'}
+          {state.settings.review === 'rules' &&
+            (state.settings.checks ?? ruleKeys).some((k) => k !== 'validation') &&
+            ' 실행 전 결정 사항을 한 번 확인합니다.'}
         </p>
       )}
     </div>
@@ -453,17 +454,17 @@ export function SettingsForm({
               </label>
               <p>
                 {form.review === 'rules'
-                  ? '폴더 수정 전과 결과 수신 후 별도 세션에서 판단합니다. 사유가 없으면 요약 파일을 저장하고 자동으로 완료합니다.'
-                  : '독립 검토 담당을 선택하면 아래 기준으로 추가 확인합니다. 기존 완료 방식도 적용됩니다.'}
+                  ? '실행 전에는 결정이 필요한 사항을 확인합니다. 파일 생성·수정 후에는 5번 기준에 따라 업무 지시가 반영됐는지 비교합니다.'
+                  : '독립 검토 담당을 선택하고 5번을 켜면 생성·수정한 파일의 내용을 비교합니다. 직접 완료 방식은 유지됩니다.'}
               </p>
             </section>
             {form.review === 'rules' && (
               <section>
-                <strong>검토 근거</strong>
+                <strong>파일 비교표</strong>
                 <p>
-                  {state.reviewTransferAvailable
-                    ? '업무별 변경 파일과 실행 결과, 승인 판단을 함께 전달합니다. 업무 상세의 검토 근거에서 확인하세요.'
-                    : '현재 서버는 이전 검토 방식을 사용합니다. 진행·대기 중인 업무가 끝난 뒤 최신 서버로 다시 시작하면 새 방식이 적용됩니다.'}
+                  {state.fileReviewAvailable
+                    ? '검토 모델에 업무 지시와 파일별 변경 전후 내용, 프로젝트 문맥을 보냅니다. 파일이 바뀌지 않으면 결과 검증을 생략합니다.'
+                    : '서버 재시작 후 파일 비교 방식이 적용됩니다.'}
                 </p>
               </section>
             )}
@@ -490,10 +491,7 @@ export function SettingsForm({
                 </label>
               ))}
             </section>
-            <p>
-              판정이 없거나 자료가 부족한 핵심 결과는 한 번에 묻습니다. Codex 실행 권한은 실행·동기화에서
-              설정합니다.
-            </p>
+            <p>대조할 수 없는 파일은 한 번에 묻습니다. Codex 실행 권한은 실행·동기화에서 설정합니다.</p>
           </>
         )}
         {tab === 'run' && (

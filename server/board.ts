@@ -46,6 +46,7 @@ import {
 } from '../src/types.ts'
 import { assessmentPrompt, issue, parseAssessment, workerInstructions } from './assessment.ts'
 import { queryLabel } from './approval-scope.ts'
+import type { FileReview } from './file-review.ts'
 import { RunEvidence, commandLabel } from './verification.ts'
 import { runClaude, claudeModels, claudeAlias } from './claude.ts'
 import type { ClaudeSessions } from './claude-history.ts'
@@ -72,7 +73,6 @@ type Run = {
   began: number
   activity: RunEvidence
   input: string
-  denied: boolean
   task: Task
   job: Prompt
   settings: Settings
@@ -88,7 +88,6 @@ type Run = {
   items: Map<string, Payload>
   seenRequests: Set<RpcId>
   lookups: Set<RpcId>
-  expandedScope?: boolean
   diff: string
 }
 const dir = (value: unknown) => {
@@ -254,6 +253,7 @@ export class Board {
       reviewEvidenceAvailable: true,
       gitReviewAvailable: true,
       scopedGitApprovalAvailable: true,
+      fileReviewAvailable: true,
       scopedReadsAvailable: true,
       focusedReviewAvailable: true,
       reviewTraceAvailable: true,
@@ -903,13 +903,11 @@ export class Board {
       const previous = t.work
       t.work = newWork(t, job, reservedAt || now)
       if (previous?.stage === 'after' && previous.answer && old) {
-        t.work.previousEvidence = previous.reviewEvidence
         t.work.context = JSON.stringify({
           previousRequest: previous.prompt.slice(0, 3000),
           previousResult: previous.answer.slice(-4000),
         })
       } else if (previous?.stage === 'before' && old) {
-        t.work.previousEvidence = previous.previousEvidence
         t.work.context = previous.context
       }
     }
@@ -1095,7 +1093,6 @@ export class Board {
         control: new AbortController(),
         began: Date.now(),
         activity: new RunEvidence(task.cwd, task.agent || 'codex'),
-        denied: false,
         input:
           task.queued.text +
           (task.queued.attachments?.length
@@ -1136,7 +1133,7 @@ export class Board {
     this.notify()
   }
 
-  private async assess(run: Run, stage: 'before' | 'after', answer: string) {
+  private async assess(run: Run, stage: 'before' | 'after', files: FileReview = { comparison: [] }) {
     const { task: t, job, settings } = run
     const choice: Choice = job.reviewer || {
       agent: job.agent || 'codex',
@@ -1144,29 +1141,16 @@ export class Board {
       effort: job.effort,
     }
     const who = agentNames[choice.agent] + ' · ' + choice.model
-    t.info = who + (stage === 'before' ? ' · 실행 전 확인 중' : ' · 결과 검토 중')
+    t.info = who + (stage === 'before' ? ' · 실행 전 확인 중' : ' · 파일 변경 비교 중')
     t.checking = true
     t.started = false
     t.work!.stage = stage
     this.notify()
     let assessment: Assessment
     try {
-      const activity = run.activity.snapshot(run.diff, answer)
-      if (stage === 'after') {
-        const { recent, ...evidence } = activity
-        t.work!.reviewEvidence = evidence
-        this.save()
-      }
-      const prompt = assessmentPrompt(stage, t, run.input, answer, activity, settings)
+      const prompt = assessmentPrompt(stage, t, run.input, files, settings)
       const raw = await this.runtime!.inspect(choice, t.cwd, prompt, run.control.signal)
-      assessment = parseAssessment(
-        raw,
-        settings,
-        stage,
-        t.work?.verification,
-        activity.checks,
-        run.expandedScope
-      )
+      assessment = parseAssessment(raw, settings, stage, files.comparison)
     } catch (e) {
       if (this.runs.get(t.id) !== run) return true
       if (run.cancelling) {
@@ -1189,33 +1173,23 @@ export class Board {
       return true
     }
     t.checking = false
-    t.work!.verification = assessment.verification
     if (stage === 'after')
       Object.assign(t.work!, {
+        verification: assessment.verification,
         summary: assessment.summary,
         sources: assessment.sources,
         checkedBy: who,
       })
     t.findings = assessment.findings
-    // With validation on, only unresolved outcomes need a follow-up.
-    // The reviewer also sees declined permissions and the answer length limit.
-    if (stage === 'after' && !assessment.verification.length && run.denied)
-      t.findings.push(
-        issue('blocked', '일부 실행 요청이 거절되었습니다.', '누락된 작업이 있는지 확인해 주세요.')
-      )
-    if (stage === 'after' && !assessment.verification.length && answer.length > 24000)
-      t.findings.push(
-        issue('check', '검토 입력 길이를 초과해 일부 결과만 확인했습니다.', '전체 결과를 직접 확인해 주세요.')
-      )
     const first = t.findings[0]
     if (first) {
       this.finish(
         run,
         'review',
         first.code === 'unverified'
-          ? '완료 확인 필요'
+          ? '파일 비교 확인 필요'
           : first.code === 'validation'
-            ? '핵심 결과 실패·누락'
+            ? '업무 지시와 파일 내용 불일치'
             : first.code in rules
               ? ruleTitle(first.code as keyof typeof rules)
               : '추가 확인 필요',
@@ -1229,14 +1203,22 @@ export class Board {
   private async execute(run: Run) {
     const { task: t, job } = run
     dir(t.cwd)
-    if (this.runtime && run.settings.review === 'rules' && job.access === 'workspace-write') {
-      if (await this.assess(run, 'before', '')) return
+    const checks = run.settings.checks ?? defaults.checks
+    if (
+      this.runtime &&
+      run.settings.review === 'rules' &&
+      job.access === 'workspace-write' &&
+      checks.some((k) => k !== 'validation')
+    ) {
+      if (await this.assess(run, 'before')) return
     }
     if (this.runs.get(t.id) !== run) return
     if (run.cancelling) return this.finish(run, 'stopped', '실행 전 취소됨')
     const workPath = this.runtime && job.access === 'workspace-write' ? scratch(t) : undefined
     if (t.work) t.work.stage = undefined
-    const instructions = workerInstructions(run.settings, workPath, t.work?.verification)
+    if (workPath && checks.includes('validation') && (run.settings.review === 'rules' || job.reviewer))
+      run.activity.beginFiles(run.input)
+    const instructions = workerInstructions(run.settings, workPath)
     t.info = agentNames[t.agent || 'codex'] + ' · 실행 중'
     this.notify()
     if (t.agent === 'claude') {
@@ -1398,9 +1380,23 @@ export class Board {
         return this.finish(run, 'review', fallback.info, true)
       }
       if (run.settings.review === 'rules' || run.job.reviewer) {
-        if (await this.assess(run, 'after', answer)) return
+        const { recent, ...evidence } = run.activity.snapshot(run.diff, answer)
+        t.work.reviewEvidence = evidence
+        const files = run.activity.compareFiles(evidence.changes)
+        if (files.comparison.length) {
+          this.save()
+          if (await this.assess(run, 'after', files)) return
+        } else {
+          t.work.verification = []
+          t.findings = []
+        }
       }
-      if (run.settings.review === 'rules') return this.finish(run, 'done', '검토 기준 통과 · 자동 완료')
+      if (run.settings.review === 'rules')
+        return this.finish(
+          run,
+          'done',
+          t.work.verification?.length ? '파일 변경 검증 통과 · 자동 완료' : '자동 완료'
+        )
     }
     this.finish(run, fallback.status, fallback.info, 'attention' in fallback && fallback.attention)
   }
@@ -1467,7 +1463,6 @@ export class Board {
       input: [{ type: 'text', text: extra, text_elements: [] }],
     })
     if (this.runs.get(id) === run) {
-      run.expandedScope = true
       run.input += '\n추가 지시 · ' + extra
       if (run.task.work) run.task.work.prompt += '\n추가 지시 · ' + extra
     }
@@ -1548,6 +1543,8 @@ export class Board {
       const item = p.item
       if (method === 'item/completed') run.items.delete(item.id)
       else if (tid && tid === run.turn && ['fileChange', 'commandExecution'].includes(item.type)) {
+        if (item.type === 'fileChange' && Array.isArray(item.changes))
+          for (const change of item.changes) run.activity.captureFile(change?.path)
         // Keep full structured changes while pending. Display strings are truncated.
         if (run.items.size < 50) run.items.set(item.id, item)
       }
@@ -1659,7 +1656,6 @@ export class Board {
     if (plan.action !== 'ask') {
       const allow = plan.action === 'allow'
       this.record(run, plan, allow ? 'delegated' : 'blocked', command, p.itemId)
-      if (!allow) run.denied = true
       this.rpc.respond(id, allow ? plan.yes : plan.no)
       this.save()
       this.notify(run.task.id)
@@ -1702,7 +1698,6 @@ export class Board {
       check(['accept', 'decline'].includes(input.decision), '허용 또는 거절을 선택하세요.')
       const plan = req.decision!
       const yes = input.decision === 'accept'
-      if (!yes) run.denied = true
       this.rpc.respond(req.id, yes ? plan.yes : plan.no)
       this.record(run, plan, yes ? 'accepted' : 'declined', req.command, req.itemId)
     }

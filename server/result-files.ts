@@ -8,7 +8,7 @@ import { check } from './policy.ts'
 type Request = { kind?: unknown; path?: unknown; folder?: unknown }
 type Target = { path: string; directory: boolean }
 const maxFiles = 4096
-const textTypes = new Set(
+export const textTypes = new Set(
   'txt md mdx csv tsv json jsonl yaml yml xml log toml ini sql ts tsx js mjs cjs jsx css scss html htm svg py ipynb r rs go java kt c cpp h hpp cs vue svelte sh ps1 bat cmd diff patch'.split(
     ' '
   )

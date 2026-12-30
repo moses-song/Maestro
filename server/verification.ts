@@ -4,10 +4,9 @@ import type { Payload } from './codex.ts'
 import type { Message, Verification } from '../src/types.ts'
 import type { CommandEvidence, ReviewEvidence } from '../src/review-evidence.ts'
 import { ChangeLog } from './change-log.ts'
-import { gitObservation, verifyOperation } from './git-observations.ts'
-import { pullVerdict } from './git-worktree.ts'
+import { gitObservation } from './git-observations.ts'
+import { FileReviewSession, safeExcerpt, type Comparison, type FileReview } from './file-review.ts'
 import { queryLabel } from './approval-scope.ts'
-import { check } from './policy.ts'
 
 import { commandLabel, commandSignals } from './run-observations.ts'
 export { commandLabel }
@@ -57,6 +56,20 @@ export class RunEvidence {
   private streams = new Map<string, { command: string; output: string; truncated: boolean }>()
   private approvals: ReviewEvidence['approvals'] = []
   private log: ChangeLog
+  private ranCommand = false
+  private files?: FileReviewSession
+  beginFiles(request: string) {
+    this.files = new FileReviewSession(this.root, request)
+  }
+  captureFile(path: unknown) {
+    this.files?.capture(path)
+  }
+  compareFiles(changes: ReviewEvidence['changes']): FileReview {
+    const result = this.files?.compare(changes, this.log.patches, this.ranCommand) ?? { comparison: [] }
+    this.files = undefined
+    this.log.patches.clear()
+    return result
+  }
   private root: string
   private step = 0
   private partial = false
@@ -120,6 +133,8 @@ export class RunEvidence {
       const output = aggregate || fallback?.output || ''
       const ok = item.exitCode === 0 && (!item.status || item.status === 'completed')
       const inScope = !item.cwd || (typeof item.cwd === 'string' && resolve(item.cwd) === this.root)
+      const query = inScope ? queryLabel(raw) : undefined
+      if (ok && inScope && !query) this.ranCommand = true
       const truncated = !!(fallback?.truncated || item.outputTruncated || output.length > 128000)
       const observation = inScope
         ? gitObservation(raw, output, ok && !truncated, item.exitCode, truncated)
@@ -127,7 +142,7 @@ export class RunEvidence {
       const incomplete = !inScope || truncated || raw.length > 16000
       if (incomplete) this.partial = true
       const recognized = observation?.command || commandLabel(raw.slice(0, 16000))
-      const command = recognized || (inScope ? queryLabel(raw) : undefined)
+      const command = recognized || query
       label = command || '명령'
       if (!command) this.filtered++
       if (command) {
@@ -183,90 +198,25 @@ export class RunEvidence {
   }
 }
 
-export function verificationFor(
-  raw: unknown,
-  before: boolean,
-  plan: Verification[],
-  checks: CommandEvidence[] = [],
-  expandedScope = false
-): Verification[] {
-  const input = !before && raw == null ? [] : raw
-  check(Array.isArray(input) && input.length <= 12, '필수 검증 목록을 확인할 수 없습니다.')
-  const rows: Verification[] = []
-  const key = (s: string) => s.replace(/\s+/g, ' ').trim()
-  // Omitted and inconclusive checks use the same resolution path, including local Git evidence.
-  const candidates = input.slice()
-  if (!before) {
-    for (const required of plan) {
-      if (
-        !input.some(
-          (row) => typeof row?.criterion === 'string' && key(row.criterion) === key(required.criterion)
-        )
-      )
-        candidates.push({ ...required, state: 'unverified', evidence: '' })
+export function verificationFor(raw: unknown, comparison: Comparison[]): Verification[] {
+  if (!comparison.length) return []
+  const rows = Array.isArray(raw) ? raw : []
+  // Only Maestro can select verification targets. Unrelated or old proof rows
+  // from a model must never add a new condition to this task.
+  return comparison.map(({ path, after, note, kind }): Verification => {
+    const matches = rows.filter((row) => row?.path === path)
+    const row = matches.length === 1 ? matches[0] : undefined
+    const criterion = (kind === 'add' ? '생성' : '수정') + ' · ' + path
+    const evidence = typeof row?.evidence === 'string' ? safeExcerpt(row.evidence.trim()).slice(0, 800) : ''
+    if (after !== null && evidence && ['passed', 'failed', 'missing', 'unverified'].includes(row?.state))
+      return { criterion, state: row.state, evidence }
+    return {
+      criterion,
+      state: 'unverified',
+      evidence:
+        after === null
+          ? note || '파일 내용을 읽을 수 없습니다.'
+          : '검토자가 이 파일의 지시 반영 여부를 설명하지 않았습니다.',
     }
-    if (!candidates.length)
-      candidates.push({ criterion: '요청한 핵심 결과', state: 'unverified', evidence: '' })
-  }
-  for (const row of candidates) {
-    check(
-      row &&
-        typeof row.criterion === 'string' &&
-        row.criterion.trim() &&
-        row.criterion.length <= 400 &&
-        ['planned', 'passed', 'failed', 'missing', 'unverified'].includes(row.state) &&
-        typeof row.evidence === 'string',
-      '필수 검증 항목이 불완전합니다.'
-    )
-    const criterion = row.criterion.trim()
-    const required = plan.find((r) => key(r.criterion) === key(criterion))
-    if (!before && plan.length && !required && !expandedScope) continue
-    check(!rows.some((r) => key(r.criterion) === key(criterion)), '필수 검증 항목이 중복되었습니다.')
-    const evidence = row.evidence.trim().slice(0, 800)
-    const proof = required?.proof || row.proof || 'general'
-    check(['general', 'pull', 'merge', 'release', 'ci'].includes(proof), '알 수 없는 검증 근거 유형입니다.')
-    const target = typeof row.target === 'string' ? row.target.trim().slice(0, 60) : ''
-    const details = proof === 'general' ? {} : { proof, target: required?.target || target }
-    if (before) rows.push({ criterion, state: 'planned', evidence: '', ...details })
-    else if (row.state === 'failed' || row.state === 'missing')
-      rows.push({
-        criterion,
-        state: row.state,
-        evidence: evidence || '검토자가 세부 내용을 남기지 않았습니다.',
-        ...details,
-      })
-    else if (proof === 'pull') rows.push({ criterion, ...details, ...pullVerdict(checks, details.target) })
-    else if (proof !== 'general') {
-      const observed = verifyOperation(proof, required?.target || target, checks)
-      const reason =
-        proof === 'merge'
-          ? '병합 커밋의 부모와 원격 main 이력 포함'
-          : proof === 'release'
-            ? '해당 버전의 정식 릴리스 게시'
-            : '해당 GitHub Actions 실행 성공'
-      rows.push(
-        observed
-          ? {
-              criterion,
-              state: 'passed',
-              evidence: [observed, row.state === 'passed' && evidence].filter(Boolean).join(' · '),
-              ...details,
-            }
-          : {
-              criterion,
-              state: 'unverified',
-              evidence: reason + ' 여부를 현재 검토 요약에서 확인할 수 없습니다.',
-              ...details,
-            }
-      )
-    } else if (row.state === 'passed' && evidence) rows.push({ criterion, state: 'passed', evidence })
-    else
-      rows.push({
-        criterion,
-        state: 'unverified',
-        evidence:
-          (row.state === 'unverified' && evidence) || '요청한 결과의 완료 여부를 확인하지 못했습니다.',
-      })
-  }
-  return rows
+  })
 }

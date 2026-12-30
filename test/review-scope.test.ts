@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
+import { verifyOperation } from '../server/git-observations.ts'
 import { RunEvidence, commandLabel } from '../server/verification.ts'
 import { messageOf } from '../server/policy.ts'
 import { parseAssessment, schema, workerInstructions } from '../server/assessment.ts'
@@ -149,39 +150,19 @@ test('ignore comparison and restart waiting are projected without paths or proce
   assert.equal(packet.checks[1].restartWaiting, true)
   assert.doesNotMatch(JSON.stringify(packet), /12345|matched/)
 })
-test('a real local merge and matching main can resolve an inconclusive reviewer even without an approval event', () => {
+test('merge observations are available locally without adding a mandatory verification item', () => {
   const data = new RunEvidence(process.cwd(), 'codex')
   const sha = 'a'.repeat(40)
-  const check = () =>
-    parseAssessment(
-      JSON.stringify({
-        sources: ['이력'],
-        findings: [],
-        summary: '검토',
-        verification: [
-          {
-            proof: 'merge',
-            target: sha,
-            criterion: 'main 병합',
-            evidence: '승인 기록 미포함',
-            state: 'unverified',
-          },
-        ],
-      }),
-      defaults,
-      'after',
-      [],
-      data.snapshot().checks
-    )
+  const check = () => verifyOperation('merge', sha, data.snapshot().checks)
   run(data, 'git log -1 --format="%H %P" HEAD', sha + ' ' + 'b'.repeat(40) + ' ' + 'c'.repeat(40))
   run(data, 'git push origin main', 'bbbbbbb..aaaaaaa  main -> main')
-  assert.equal(check().verification[0].state, 'unverified')
+  assert.equal(check(), undefined)
   run(data, 'git ls-remote origin refs/heads/main', sha + '\trefs/heads/main')
-  assert.equal(check().verification[0].state, 'passed')
+  assert.match(check()!, /실행 #/)
   assert.deepEqual(data.snapshot().approvals, [])
   assert.match(evidenceLines(data.snapshot()).join('\n'), /#2 git push.*origin main.*aaaaaaa/)
   run(data, 'git push origin main', 'aaaaaaa..ddddddd  main -> main')
-  assert.equal(check().verification[0].state, 'unverified')
+  assert.equal(check(), undefined)
 })
 test('the reviewer sees query completion but never its arguments, contents or simulated test totals', () => {
   const data = new RunEvidence()
@@ -205,11 +186,11 @@ test('rule numbers and ordering stay fixed when checks are re-enabled or suggest
   assert.deepEqual(settings.checks?.map(ruleTitle), [
     '1. 목적이 불분명함',
     '4. 추가 비용 발생',
-    '5. 핵심 결과 검증',
+    '5. 파일 변경 검증',
   ])
   assert.match(
     workerInstructions(settings),
-    /1\. 목적이 불분명함[^\n]*\n4\. 추가 비용 발생[^\n]*\n5\. 핵심 결과 검증/
+    /1\. 목적이 불분명함[^\n]*\n4\. 추가 비용 발생[^\n]*\n5\. 파일 변경 검증/
   )
   const findings = ['cost', 'goal'].map((code) => ({
     code,

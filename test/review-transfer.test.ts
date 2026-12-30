@@ -2,10 +2,9 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { RunEvidence } from '../server/verification.ts'
-import { parseAssessment } from '../server/assessment.ts'
+import { verifyOperation } from '../server/git-observations.ts'
 import { messageOf } from '../server/policy.ts'
-import { defaults, type Verification } from '../src/types.ts'
-import { evidenceLines, type CommandEvidence } from '../src/review-evidence.ts'
+import { evidenceLines } from '../src/review-evidence.ts'
 
 const sha = 'a'.repeat(40),
   first = 'b'.repeat(40),
@@ -33,20 +32,6 @@ function execute(data: RunEvidence, command: string, output: string | object, ex
   }
   data.add(item, messageOf(item, 't')!)
 }
-function assess(
-  proof: 'merge' | 'ci' | 'release',
-  target: string,
-  checks: CommandEvidence[],
-  plan: Verification[] = []
-) {
-  const raw = JSON.stringify({
-    summary: '확인 완료',
-    sources: ['실행 기록'],
-    verification: [{ criterion: '배포 확인', proof, target, state: 'passed', evidence: '담당자 보고' }],
-    findings: [],
-  })
-  return parseAssessment(raw, defaults, 'after', plan, checks)
-}
 
 test('a long execution retains independent merge, remote, CI, release and test observations without raw output', () => {
   const data = new RunEvidence()
@@ -64,13 +49,11 @@ test('a long execution retains independent merge, remote, CI, release and test o
   assert.doesNotMatch(JSON.stringify(record), /PRIVATE|gh release view|--json/)
   assert.match(evidenceLines(record).join('\n'), /v1\.2\.3 게시/)
   for (const result of [
-    assess('merge', sha, record.checks),
-    assess('ci', '123', record.checks),
-    assess('release', 'v1.2.3', record.checks),
+    verifyOperation('merge', sha, record.checks),
+    verifyOperation('ci', '123', record.checks),
+    verifyOperation('release', 'v1.2.3', record.checks),
   ]) {
-    assert.equal(result.verification[0].state, 'passed')
-    assert.match(result.verification[0].evidence, /실행 #/)
-    assert.deepEqual(result.findings, [])
+    assert.match(result!, /실행 #/)
   }
 })
 test('a matching tag alone proves neither a merge nor publication; renewed, contradictory results take precedence', () => {
@@ -80,8 +63,8 @@ test('a matching tag alone proves neither a merge nor publication; renewed, cont
   execute(data, ci, run)
   for (const proof of ['merge', 'release'] as const)
     assert.equal(
-      assess(proof, proof === 'merge' ? sha : 'v1.2.3', data.snapshot().checks).findings[0].code,
-      'unverified'
+      verifyOperation(proof, proof === 'merge' ? sha : 'v1.2.3', data.snapshot().checks),
+      undefined
     )
   execute(data, log, sha + ' ' + first + ' ' + second)
   execute(data, refs, second + '\trefs/heads/main')
@@ -89,14 +72,11 @@ test('a matching tag alone proves neither a merge nor publication; renewed, cont
   execute(data, release, { ...published, isDraft: true })
   execute(data, ci, { ...run, conclusion: 'failure' })
   const { checks } = data.snapshot()
-  assert.equal(assess('merge', sha, checks).verification[0].state, 'unverified')
-  assert.equal(assess('ci', '123', checks).verification[0].state, 'unverified')
-  assert.equal(assess('release', 'v1.2.3', checks).verification[0].state, 'unverified')
-  const plan: Verification[] = [
-    { criterion: '배포 확인', state: 'planned', evidence: '', proof: 'release', target: 'v1.2.4' },
-  ]
+  assert.equal(verifyOperation('merge', sha, checks), undefined)
+  assert.equal(verifyOperation('ci', '123', checks), undefined)
+  assert.equal(verifyOperation('release', 'v1.2.3', checks), undefined)
   execute(data, release, published)
-  assert.equal(assess('ci', '123', data.snapshot().checks, plan).verification[0].state, 'unverified')
+  assert.equal(verifyOperation('release', 'v1.2.4', data.snapshot().checks), undefined)
 })
 test('only successful standalone reads can corroborate a GitHub release, and JSON, tags and status must agree', () => {
   for (const [command, result, code] of [
@@ -117,18 +97,14 @@ test('only successful standalone reads can corroborate a GitHub release, and JSO
   ] as const) {
     const data = new RunEvidence()
     execute(data, command, result, code)
-    assert.equal(
-      assess('release', 'v1.2.3', data.snapshot().checks).verification[0].state,
-      'unverified',
-      command
-    )
+    assert.equal(verifyOperation('release', 'v1.2.3', data.snapshot().checks), undefined, command)
   }
 })
 test('newer main needs ancestry proof for the exact two commits', () => {
   const data = new RunEvidence()
   execute(data, "/bin/bash -lc '" + log + "'", sha + ' ' + first + ' ' + second)
   execute(data, refs, first + '\trefs/heads/main')
-  const state = () => assess('merge', sha, data.snapshot().checks).verification[0].state
+  const state = () => (verifyOperation('merge', sha, data.snapshot().checks) ? 'passed' : 'unverified')
   assert.equal(state(), 'unverified')
   execute(data, 'git merge-base --is-ancestor ' + sha + ' ' + second, '')
   assert.equal(state(), 'unverified')
@@ -154,8 +130,8 @@ test('a later failed read cannot reuse an older success or borrow from another w
     aggregatedOutput: JSON.stringify(published),
   }
   data.add(item, messageOf(item, 't')!)
-  assert.equal(assess('ci', '123', data.snapshot().checks).verification[0].state, 'unverified')
-  assert.equal(assess('release', 'v1.2.3', data.snapshot().checks).verification[0].state, 'unverified')
+  assert.equal(verifyOperation('ci', '123', data.snapshot().checks), undefined)
+  assert.equal(verifyOperation('release', 'v1.2.3', data.snapshot().checks), undefined)
 })
 
 test('tag lookups do not replace remote main and final command output wins over streaming', () => {
@@ -163,7 +139,7 @@ test('tag lookups do not replace remote main and final command output wins over 
   execute(data, log, sha + ' ' + first + ' ' + second)
   execute(data, refs, sha + '\trefs/heads/main')
   execute(data, 'git ls-remote origin refs/tags/v1.2.3', first + '\trefs/tags/v1.2.3')
-  assert.equal(assess('merge', sha, data.snapshot().checks).verification[0].state, 'passed')
+  assert.ok(verifyOperation('merge', sha, data.snapshot().checks))
   const item = {
     type: 'commandExecution',
     id: 's',
@@ -174,7 +150,7 @@ test('tag lookups do not replace remote main and final command output wins over 
   }
   data.appendOutput(item, JSON.stringify(published))
   data.add(item, messageOf(item, 't')!)
-  assert.equal(assess('release', 'v1.2.3', data.snapshot().checks).verification[0].state, 'unverified')
+  assert.equal(verifyOperation('release', 'v1.2.3', data.snapshot().checks), undefined)
 })
 
 test('PowerShell and GitHub API responses are projected to bounded allowlisted fields', () => {
@@ -212,9 +188,9 @@ test('PowerShell and GitHub API responses are projected to bounded allowlisted f
     env: 'PRIVATE',
   })
   const { checks } = data.snapshot()
-  assert.equal(assess('merge', sha, checks).verification[0].state, 'passed')
-  assert.equal(assess('ci', '123', checks).verification[0].state, 'passed')
-  assert.equal(assess('release', 'v1.2.3', checks).verification[0].state, 'passed')
+  assert.ok(verifyOperation('merge', sha, checks))
+  assert.ok(verifyOperation('ci', '123', checks))
+  assert.ok(verifyOperation('release', 'v1.2.3', checks))
   assert.doesNotMatch(JSON.stringify(data.snapshot()), /PRIVATE|org\/app|api\.github/)
 })
 test('file observations have a hard limit, ignore failed edits and hide sensitive, external and scratch paths', () => {

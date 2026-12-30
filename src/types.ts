@@ -25,7 +25,10 @@ export const rules = {
   alternatives: ['방향 선택 필요', '양립할 수 없는 방법 중 하나를 고르거나 모두 비교해야 하는 경우'],
   conflict: ['자료 충돌·최신본 불명', '프로젝트나 첨부 파일의 수치·버전·출처가 서로 다른 경우'],
   cost: ['추가 비용 발생', '유료 자원 생성·가동, 결제 등 실행하면 추가 과금되는 작업을 시작하기 전'],
-  validation: ['핵심 결과 검증', '요청한 산출물이 완성됐고 필요한 동작이 되는지 확인'],
+  validation: [
+    '파일 변경 검증',
+    '생성·수정된 파일의 전후 비교표를 바탕으로 프로젝트 문맥과 업무 지시가 반영됐는지 확인',
+  ],
 } as const
 export type Rule = keyof typeof rules
 export const ruleKeys = Object.keys(rules) as Rule[]
@@ -35,13 +38,11 @@ export const ruleTitle = (key: Rule) => ruleKeys.indexOf(key) + 1 + '. ' + rules
 export const verificationLabels = {
   planned: '확인 예정',
   passed: '통과',
-  failed: '실패',
-  missing: '결과 누락',
-  unverified: '완료 확인 필요',
+  failed: '지시 불일치',
+  missing: '반영 누락',
+  unverified: '비교 확인 필요',
 } as const
 export type Verification = {
-  proof?: 'general' | 'pull' | 'merge' | 'release' | 'ci'
-  target?: string
   criterion: string
   state: keyof typeof verificationLabels
   evidence: string
@@ -80,7 +81,7 @@ export const defaults: Required<Settings> = {
   memoryLimit: 88,
   autoMemory: true,
   syncSeconds: 4,
-  policyVersion: 3,
+  policyVersion: 4,
 }
 export type Prompt = Options & {
   text: string
@@ -204,6 +205,7 @@ export type MemoryInfo = {
   sampled: number
 }
 export type BoardState = {
+  fileReviewAvailable?: boolean
   reviewTransferAvailable?: boolean
   reviewEvidenceAvailable?: boolean
   gitReviewAvailable?: boolean
