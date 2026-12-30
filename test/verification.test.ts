@@ -111,7 +111,7 @@ test('a missing check, no evidence, or an inconclusive result holds completion s
 })
 test('only a unique verbatim finding in the reviewed answer receives a line and quote', () => {
   const excerpt = '**완료율 92%**'
-  const answer = '## 검토\n\n일정표의 ' + excerpt + '로 추정합니다.'
+  const answer = '## 검토\n\n일정표의 ' + excerpt + '입니다.'
   const finding = issue('ungrounded', '원본에 없는 수치', '근거를 대조할까요?')
   const parse = (quote: string, text = answer) =>
     parseAssessment(review({ findings: [{ ...finding, excerpt: quote }] }), defaults, 'after', text)
@@ -123,12 +123,9 @@ test('only a unique verbatim finding in the reviewed answer receives a line and 
     parse(excerpt, 'x'.repeat(24000) + answer),
     parse(''),
   ]) {
-    assert.equal(unmatched.excerpt, undefined)
-    assert.equal(unmatched.line, undefined)
+    assert.equal(unmatched, undefined)
   }
-  const fallback = parseAssessment(review({ basis: 'uncertain' }), defaults, 'after', answer).findings[0]
-  assert.equal(fallback.excerpt, undefined)
-  assert.match(fallback.detail, /출처/)
+  assert.deepEqual(parseAssessment(review({ basis: 'uncertain' }), defaults, 'after', answer).findings, [])
 })
 test('the reviewer receives bounded structured test counts after retries without command arguments or stdout', () => {
   const data = new RunEvidence()

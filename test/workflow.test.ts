@@ -72,6 +72,82 @@ test('new tasks default to folder editing while saved and explicitly read-only t
   assert.equal(restarted.board.get('import').managed, false)
   await flush()
 })
+test('exact-copy requests compare linked text outputs locally without forwarding their contents', async (ctx) => {
+  const prompts: string[] = []
+  const { board, cwd } = await fixture(ctx, {
+    inspect: async (_, __, prompt) => {
+      prompts.push(prompt)
+      return clear
+    },
+  })
+  const id = board.enqueue({
+    ...job,
+    cwd,
+    access: 'workspace-write',
+    text: '첨부 수치를 그대로 옮겨줘',
+    attachments: [{ name: '표.txt', text: '예산: 32만 원\n인원: 1,200명' }],
+  })
+  await flush()
+  const t = board.get(id)
+  const text = 'PRIVATE_BODY\n| 예산 | 81만 원 |\n인원: 1200명'
+  writeFileSync(join(cwd, 'result.md'), text)
+  board.event('item/completed', {
+    threadId: t.threadId,
+    turnId: t.lastTurn,
+    item: {
+      type: 'fileChange',
+      id: 'localOnlyItem',
+      status: 'completed',
+      changes: [{ kind: { type: 'add' }, path: 'result.md', diff: '+PRIVATE_BODY' }],
+    },
+  })
+  assert.equal(board.live(id).messages.find((m) => m.id === 'localOnlyItem')?.step, 1)
+  complete(board, id, '[결과](<result.md>)')
+  await flush()
+  assert.equal(t.status, 'review')
+  assert.equal(t.findings?.length, 1)
+  assert.equal(t.findings?.[0].code, 'ungrounded')
+  assert.match(t.findings![0].detail, /result\.md 2행.*첨부 1번 1행/)
+  assert.doesNotMatch(JSON.stringify(prompts), /PRIVATE_BODY|81만|localOnlyItem/)
+  assert.equal(board.snapshot().tasks.find((task) => task.id === id)?.stepRefs, undefined)
+})
+
+test('step lookup joins completion order with the correct turn, not the display index', async () => {
+  const { board, rpc } = fake()
+  await board.connect()
+  const id = board.enqueue(job)
+  await flush()
+  const t = board.get(id)
+  const action = {
+    type: 'commandExecution',
+    command: 'node --test',
+    id: 'repeat',
+    status: 'completed',
+    exitCode: 0,
+  }
+  board.event('item/completed', {
+    threadId: t.threadId,
+    turnId: t.lastTurn,
+    item: { ...action, id: 'first' },
+  })
+  board.event('item/completed', { threadId: t.threadId, turnId: t.lastTurn, item: action })
+  const call = rpc.call.bind(rpc)
+  rpc.call = async (method, p) =>
+    method === 'thread/items/list'
+      ? {
+          data: [
+            { item: action, turnId: 'other' },
+            { item: action, turnId: t.lastTurn },
+          ],
+        }
+      : call(method, p)
+  const history = await board.history(id)
+  assert.deepEqual(
+    history.data.map((m) => m.step),
+    [2, undefined]
+  )
+})
+
 test('a reserved turn keeps its own model, effort and sandbox and starts only after the first report', async (ctx) => {
   const { board, calls, cwd } = await fixture(ctx)
   const id = board.enqueue({ ...job, cwd })
@@ -189,9 +265,15 @@ test('four requested risks and recommended risks obey the configured checks; bad
   for (const code of ruleKeys) {
     const raw = JSON.stringify({
       ...JSON.parse(clear),
-      findings: [issue(code, '자료 확인', '무엇을 선택할까요?', ['A', 'B'])],
+      findings: [
+        {
+          ...issue(code, '자료 확인', '무엇을 선택할까요?', ['A', 'B']),
+          excerpt: '매출 1억 원',
+          subject: 'claim',
+        },
+      ],
     })
-    const [result] = parseAssessment(raw, defaults, 'after').findings
+    const [result] = parseAssessment(raw, defaults, 'after', '매출 1억 원').findings
     assert.equal(result.code, code)
     if (code === 'alternatives') assert.ok(result.options.includes('모든 방향 검토'))
     assert.equal(
@@ -206,7 +288,7 @@ test('four requested risks and recommended risks obey the configured checks; bad
       defaults,
       'after'
     )
-    assert.equal(result.findings[0]?.code, 'ungrounded')
+    assert.deepEqual(result.findings, [])
   }
   assert.throws(() => parseAssessment('{}', defaults, 'after'))
   assert.throws(() => parseAssessment('완료', defaults, 'before'))
@@ -521,7 +603,12 @@ test('the reviewer receives actual current-turn change metadata, approval decisi
     ]
   )
   assert.equal(current.activity.changes[0].from, '원본.txt')
-  assert.deepEqual(current.activity.approvals, [{ kind: 'command', result: 'accepted', command: 'git push' }])
+  assert.deepEqual(current.activity.approvals, [
+    { kind: 'command', result: 'accepted', command: 'git push', step: 2 },
+  ])
+  assert.equal(current.activity.agent, 'codex')
+  assert.equal(current.activity.coverage.filteredCommands, 130)
+  assert.equal(current.activity.coverage.filteredFiles, true)
   assert.equal(current.activity.checks[0].command, 'git push')
   assert.deepEqual(current.activity.checks[1].counts, ['pass 19'])
   assert.doesNotMatch(prompts[1], /PRIVATE_|SECRET|\.env/)

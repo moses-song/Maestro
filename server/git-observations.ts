@@ -8,7 +8,7 @@ const hash = /^[a-f0-9]{40}$/i
 const version = /^v\d{1,6}\.\d{1,6}\.\d{1,6}$/
 const repo = /^[\w.-]{1,100}\/[\w.-]{1,100}$/
 type Operation = 'refs' | 'commit' | 'release' | 'ci' | 'history'
-function unwrapCommand(raw: string) {
+export function unwrapCommand(raw: string) {
   if (raw.length > 4096) return
   const shell =
     /^(?:"[A-Za-z]:[\\/][^";|\r\n]*[\\/](?:pwsh|powershell)\.exe"|(?:[A-Za-z]:[\\/][\w.\\/-]*[\\/])?(?:pwsh|powershell)(?:\.exe)?)\s+(?:(?:-NoProfile|-NonInteractive)\s+)*-Command\s+([\s\S]+)$/i.exec(
@@ -186,6 +186,7 @@ export function verifyOperation(
       local.commit.parents.length >= 2 &&
       new Set(local.commit.parents).size >= 2 &&
       remote &&
+      !checks.some((entry) => entry.pushMain && entry.step > remote.step) &&
       tip &&
       (tip === sha || history?.ancestor?.included)
     )

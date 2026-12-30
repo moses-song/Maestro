@@ -8,35 +8,9 @@ import { gitObservation, verifyOperation } from './git-observations.ts'
 import { pullVerdict } from './git-worktree.ts'
 import { check } from './policy.ts'
 
-// Only keep a bounded set of structured signals for a run. Raw stdout and
-// command arguments may include credentials, local documents or pasted prompts.
-const tools = [
-  /\b(?:npm|pnpm|yarn)(?:\.cmd)?\s+(?:run\s+)?(?:test|check|build|lint|typecheck)\b/i,
-  /\bnode(?:\.exe)?\s+--test\b/i,
-  /\b(?:tsc|pytest|vitest|jest|playwright|vite build|dotnet test|cargo test|go test)\b/i,
-  /\bgit(?:\.exe)?\s+(?:diff --check|status|ls-remote|rev-parse|rev-list|pull|push|merge|commit|tag|fetch|diff)\b/i,
-  /\bgh(?:\.exe)?\s+(?:release (?:view|create)|run view|pr merge)\b/i,
-  /\b(?:build|verify)\.ps1\b/i,
-]
-export function commandLabel(command: string) {
-  // Look at invocations, not a test name mentioned in a quoted argument.
-  const invocations = command.split(/(?:\r?\n|;|&&|\|\||\s-Command\s+)/i)
-  const labels = new Set<string>()
-  for (const part of invocations) {
-    const invocation = part.trimStart().replace(/^["']?(?:\$\w+\s*=\s*)?/, '')
-    for (const tool of tools) {
-      const match = tool.exec(invocation)
-      if (
-        match &&
-        (match.index === 0 ||
-          /^(?:&\s+)?(?:node\s+|\.?[\\/])[\w.\\/-]*[\\/]$/i.test(invocation.slice(0, match.index)))
-      )
-        labels.add(match[0].replace(/\s+/g, ' '))
-    }
-    if (labels.size >= 6) break
-  }
-  return [...labels].join(', ').slice(0, 110)
-}
+import { commandLabel, commandSignals } from './run-observations.ts'
+export { commandLabel }
+
 function counts(output: string) {
   const result: string[] = []
   for (const line of stripVTControlCharacters(output.slice(-16000)).split(/\r?\n/)) {
@@ -49,7 +23,7 @@ function counts(output: string) {
         result.push(part[0])
     }
   }
-  return result.slice(-10)
+  return result.slice(-10).filter((value, i, all) => i === all.lastIndexOf(value))
 }
 
 function group(c: CommandEvidence) {
@@ -63,7 +37,13 @@ function group(c: CommandEvidence) {
   if (c.release || c.command === 'GitHub release') return 'release'
   if (c.ci || c.command === 'GitHub Actions') return 'ci'
   if (c.remoteRefs || c.command === 'git ls-remote') return c.query === 'tags' ? 'tags' : 'refs'
+  if (c.sslVerify) return 'ssl-' + c.sslVerify.action
+  if (c.ignored) return 'ignore'
+  if (c.restartWaiting) return 'restart'
+  if (c.pushMain) return 'push'
+  if (c.vite) return 'build'
   if (c.counts.length || /\b(test|pytest|jest|vitest|playwright)\b/i.test(c.command)) return 'tests'
+  if (c.noEmit) return 'tsc'
   if (/build/i.test(c.command)) return 'build'
   if (/push|merge/i.test(c.command)) return 'publish'
   return 'other'
@@ -78,7 +58,13 @@ export class RunEvidence {
   private root: string
   private step = 0
   private partial = false
-  constructor(root = process.cwd()) {
+  private approvalItems = new WeakMap<ReviewEvidence['approvals'][number], string>()
+  private filtered = 0
+  private trimmedChecks = 0
+  private trimmedApprovals = 0
+  private agent: ReviewEvidence['agent']
+  constructor(root = process.cwd(), agent?: ReviewEvidence['agent']) {
+    this.agent = agent
     this.root = resolve(root)
     this.log = new ChangeLog(root)
   }
@@ -89,11 +75,7 @@ export class RunEvidence {
       return
     let stream = this.streams.get(item.id)
     if (!stream) {
-      if (
-        !gitObservation(item.command, '', false) &&
-        !/test|jest|playwright/i.test(commandLabel(item.command.slice(0, 16000)))
-      )
-        return
+      if (!gitObservation(item.command, '', false) && !commandLabel(item.command.slice(0, 16000))) return
       if (this.streams.size >= 4) {
         this.partial = true
         return
@@ -104,9 +86,11 @@ export class RunEvidence {
     if (stream.output.length + delta.length > 128000) stream.truncated = true
     stream.output = (stream.output + delta).slice(-128000)
   }
-  approval(entry: ReviewEvidence['approvals'][number]) {
+  approval(entry: ReviewEvidence['approvals'][number], itemId?: string) {
+    if (itemId) this.approvalItems.set(entry, itemId)
     this.approvals.push(entry)
     if (this.approvals.length > 24) {
+      this.trimmedApprovals++
       this.partial = true
       const expendable = this.approvals.findIndex((a) => a.result === 'delegated')
       this.approvals.splice(Math.max(0, expendable), 1)
@@ -114,6 +98,9 @@ export class RunEvidence {
   }
   add(item: Payload, message: Message) {
     const step = ++this.step
+    for (const entry of this.approvals) {
+      if (item.id && this.approvalItems.get(entry) === item.id && !entry.step) entry.step = step
+    }
     if (item.type === 'fileChange') this.log.observe(item, step)
     const outcome = [
       ['completed', 'failed', 'declined', 'cancelled'].includes(item.status) ? item.status : '',
@@ -135,15 +122,22 @@ export class RunEvidence {
       const observation = inScope
         ? gitObservation(raw, output, ok && !truncated, item.exitCode, truncated)
         : undefined
-      if (!inScope || truncated) this.partial = true
+      const incomplete = !inScope || truncated || raw.length > 16000
+      if (incomplete) this.partial = true
       const command = observation?.command || commandLabel(raw.slice(0, 16000))
       label = command || '명령'
+      if (!command) this.filtered++
       if (command) {
         this.checks.push({
           step,
           command,
           outcome,
-          counts: inScope && /test|jest|playwright/i.test(command) ? counts(output) : [],
+          counts: !incomplete && /test|jest|playwright/i.test(command) ? counts(output) : [],
+          ...(incomplete
+            ? { incomplete: true }
+            : !observation
+              ? commandSignals(raw, command, output, ok)
+              : {}),
           ...observation,
         })
         // Keep the last observation of every kind even when later commands
@@ -152,7 +146,8 @@ export class RunEvidence {
           const i = this.checks.findIndex((c, n) =>
             this.checks.some((later, k) => k > n && group(later) === group(c))
           )
-          this.checks.splice(i, 1)
+          this.checks.splice(i < 0 ? 0 : i, 1)
+          this.trimmedChecks++
           this.partial = true
         }
       }
@@ -162,16 +157,25 @@ export class RunEvidence {
       this.recent.shift()
       this.partial = true
     }
+    return step
   }
-  snapshot(diff = '', answer = '') {
+  snapshot(diff = '', answer = ''): ReviewEvidence & { recent: string } {
     const changes = this.log.finish(diff, answer)
     const recent = this.recent.join('\n')
     return {
       recent: recent.slice(-6500),
+      agent: this.agent,
+      coverage: {
+        steps: this.step,
+        filteredCommands: this.filtered,
+        trimmedChecks: this.trimmedChecks,
+        trimmedApprovals: this.trimmedApprovals,
+        filteredFiles: this.log.partial,
+      },
       checks: [...this.checks],
       changes,
       approvals: [...this.approvals],
-      partial: this.partial || this.log.partial || recent.length > 6500,
+      partial: this.partial || !!this.filtered || this.log.partial || recent.length > 6500,
     }
   }
 }
@@ -206,8 +210,20 @@ export function verificationFor(
     if (before) rows.push({ criterion, state: 'planned', evidence: '', ...details })
     else if (proof === 'pull' && (row.state === 'passed' || row.state === 'unverified'))
       rows.push({ criterion, ...details, ...pullVerdict(checks, details.target) })
-    else if (!evidence || row.state === 'planned')
-      rows.push({ criterion, state: 'unverified', evidence: '판정에 필요한 확인 결과가 없습니다.' })
+    else if (proof === 'merge' && row.state === 'unverified') {
+      const proofText = verifyOperation('merge', details.target || '', checks)
+      rows.push(
+        proofText
+          ? { criterion, state: 'passed', evidence: proofText, ...details }
+          : {
+              criterion,
+              state: 'unverified',
+              evidence: evidence || '검토 요약에서 병합과 원격 반영을 확인할 수 없습니다.',
+              ...details,
+            }
+      )
+    } else if (!evidence || row.state === 'planned')
+      rows.push({ criterion, state: 'unverified', evidence: '검토 응답에서 판정 근거를 확인할 수 없습니다.' })
     else if (proof !== 'general' && row.state === 'passed') {
       const observed = verifyOperation(proof, required?.target || target, checks)
       const reason =
@@ -222,7 +238,7 @@ export function verificationFor(
           : {
               criterion,
               state: 'unverified',
-              evidence: reason + ' 여부를 이번 실행 기록에서 확인할 수 없습니다.',
+              evidence: reason + ' 여부를 현재 검토 요약에서 확인할 수 없습니다.',
               ...details,
             }
       )
@@ -231,7 +247,11 @@ export function verificationFor(
   if (!before) {
     for (const { criterion } of plan) {
       if (!rows.some((r) => key(r.criterion) === key(criterion)))
-        rows.push({ criterion, state: 'unverified', evidence: '실행 전 정한 항목의 확인 결과가 없습니다.' })
+        rows.push({
+          criterion,
+          state: 'unverified',
+          evidence: '검토 응답에 이 필수 항목의 판정이 빠졌습니다.',
+        })
     }
     if (!rows.length)
       rows.push({

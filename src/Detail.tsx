@@ -70,15 +70,7 @@ function Copy({ text }: { text: string }) {
 function CopyIcon() {
   return <CopyGlyph size={14} />
 }
-export function MessageRow({
-  m,
-  author,
-  findings,
-}: {
-  m: Message
-  author: string
-  findings?: Task['findings']
-}) {
+export function MessageRow({ m, author }: { m: Message; author: string }) {
   if (m.role === 'action' || m.role === 'change')
     return (
       <div className="change-entry">
@@ -86,7 +78,10 @@ export function MessageRow({
         <details className="activity">
           <summary>
             {m.role === 'action' ? <Terminal size={15} /> : <FileDiff size={15} />}
-            <span>{m.role === 'change' && m.files?.length ? '변경 내역 보기' : m.text}</span>
+            <span>
+              {m.step && <b>#{m.step} · </b>}
+              {m.role === 'change' && m.files?.length ? '변경 내역 보기' : m.text}
+            </span>
             <ChevronDown size={15} />
           </summary>
           <pre>{m.detail}</pre>
@@ -101,6 +96,8 @@ export function MessageRow({
       </div>
     )
   const agent = m.role === 'agent'
+  const reference =
+    !agent && /^\[검토 질문 · 참고용\]\n([\s\S]*?)\n\[사용자 답변 및 추가 지시\]\n/.exec(m.text)
   return (
     <article className={agent ? 'answer' : 'question'}>
       <div className="byline">
@@ -117,11 +114,19 @@ export function MessageRow({
       </div>
       {agent ? (
         <>
-          <RichText text={m.text} files={m.files} findings={findings} />
+          <RichText text={m.text} files={m.files} />
           <FileList files={m.files} />
         </>
       ) : (
-        <RichText text={m.text} prompt />
+        <>
+          {reference && (
+            <details>
+              <summary>직전 검토 질문</summary>
+              <RichText text={reference[1]} prompt />
+            </details>
+          )}
+          <RichText text={reference ? m.text.slice(reference[0].length) : m.text} prompt />
+        </>
       )}
     </article>
   )
@@ -329,7 +334,6 @@ export function Detail({
     } else if (follow.current) el.scrollTop = el.scrollHeight
   }, [history, live, tab, loading, running, t.status])
   const all = merge(history.data, live.messages)
-  const finalMessage = all.findLast((m) => m.role === 'agent' && m.turnId === t.lastTurn)
   const visible = all.filter((m) =>
     tab === 'chat'
       ? ['user', 'agent', 'progress'].includes(m.role)
@@ -479,12 +483,7 @@ export function Detail({
                   </div>
                 )}
               {visible.map((m) => (
-                <MessageRow
-                  key={m.turnId + m.id}
-                  m={m}
-                  author={author}
-                  findings={m === finalMessage && t.work?.stage === 'after' ? t.findings : undefined}
-                />
+                <MessageRow key={m.turnId + m.id} m={m} author={author} />
               ))}
               {tab === 'activity' && !!t.approvalLog?.length && (
                 <details className="approval-log" open>

@@ -1,3 +1,5 @@
+import { lstatSync, realpathSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import type { ChangeEvidence } from '../src/review-evidence.ts'
 import { answerRefs, projectFileState, projectPath } from './result-files.ts'
 import type { Payload } from './codex.ts'
@@ -28,12 +30,26 @@ export class ChangeLog {
     this.root = root
   }
   private path(raw: unknown) {
+    // Root ignore metadata only. Do not open hidden paths in the file browser.
+    if (raw === '.gitignore' || raw === join(this.root, '.gitignore')) return '.gitignore'
     const path = typeof raw === 'string' && projectPath(this.root, raw)
     if (!path || path.length > 180 || sensitive.test(path) || /[\x7f\u202a-\u202e\u2066-\u2069]/.test(path)) {
       this.partial = true
       return
     }
     return path
+  }
+  private state(path: string): ChangeEvidence['file'] {
+    if (path !== '.gitignore') return projectFileState(this.root, path)
+    try {
+      const root = resolve(this.root)
+      if (realpathSync.native(root) !== root) return 'unknown'
+      const stat = lstatSync(join(root, path), { throwIfNoEntry: false })
+      if (!stat) return 'absent'
+      return stat.isFile() && stat.nlink === 1 ? 'present' : 'unknown'
+    } catch {
+      return 'unknown'
+    }
   }
   private put(row: Change) {
     if (!this.files.has(row.path) && this.files.size >= maxFiles) {
@@ -87,6 +103,6 @@ export class ChangeLog {
       const path = this.path(ref)
       if (path && !this.files.has(path)) this.put({ path, kind: 'linked' })
     }
-    return Array.from(this.files.values(), (row) => ({ ...row, file: projectFileState(this.root, row.path) }))
+    return Array.from(this.files.values(), (row) => ({ ...row, file: this.state(row.path) }))
   }
 }

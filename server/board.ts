@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { approvalLookup, decideApproval, type Decision } from './approvals.ts'
 import { ResultFiles } from './result-files.ts'
+import { checkCopiedFacts } from './result-claims.ts'
 import { heldMessage, isWriterConflict, resumeOrContinue, WriterBlocked } from './continuation.ts'
 import { realpathSync, statSync } from 'node:fs'
 import { isAbsolute, normalize } from 'node:path'
@@ -78,7 +79,10 @@ type Run = {
   tools: boolean
   cancelling: boolean
   messages: Map<string, Message>
-  requests: Map<string, { id: RpcId; approval: Approval; decision?: Decision; command?: string }>
+  requests: Map<
+    string,
+    { id: RpcId; approval: Approval; decision?: Decision; command?: string; itemId?: string }
+  >
   items: Map<string, Payload>
   seenRequests: Set<RpcId>
   lookups: Set<RpcId>
@@ -240,6 +244,7 @@ export class Board {
       reviewEvidenceAvailable: true,
       gitReviewAvailable: true,
       scopedGitApprovalAvailable: true,
+      reviewTraceAvailable: true,
       reviewTransferAvailable: true,
       connected: this.connected,
       connecting: false,
@@ -254,7 +259,7 @@ export class Board {
           cwd: t.cwd,
           updated: t.updated,
         })),
-      tasks: shown.map(({ messages, work, reports, ...t }) => ({
+      tasks: shown.map(({ messages, work, reports, stepRefs, ...t }) => ({
         ...t,
         ...(this.taskAliases.has(t.id)
           ? { title: this.taskAliases.get(t.id)!, originalTitle: t.title }
@@ -609,6 +614,19 @@ export class Board {
 
   async history(id: string, cursor?: string): Promise<History> {
     const task = this.get(id)
+    const page = await this.historyPage(task, cursor)
+    // Completion order can differ from start order and from paginated chat order.
+    // Keep the mapping local. It is never part of a reviewer prompt.
+    if (task.stepRefs?.length) {
+      const refs = new Map(task.stepRefs.map(([turn, item, step]) => [turn + '\0' + item, step]))
+      page.data = page.data.map((m) => {
+        const step = refs.get(m.turnId + '\0' + m.id)
+        return step ? { ...m, step } : m
+      })
+    }
+    return page
+  }
+  private async historyPage(task: Task, cursor?: string): Promise<History> {
     const { threadId, agent } = task
     if (agent === 'claude') return this.claudeHistory(task, cursor)
     if (!threadId) return { data: [], more: null }
@@ -814,9 +832,7 @@ export class Board {
     if (old?.status === 'review' && old.work?.stage === 'after' && old.findings?.some((f) => !f.skipped)) {
       const questions = old.findings
         .filter((f) => !f.skipped)
-        .map(
-          (f) => (f.excerpt ? '답변 인용 ' + JSON.stringify(f.excerpt) + '\n' : '') + (f.question || f.detail)
-        )
+        .map((f) => (f.line ? '결과 ' + f.line + '행 · ' : '') + (f.question || f.detail))
         .join('\n')
         .slice(0, 5000)
       job.text = validatedText(
@@ -1066,7 +1082,7 @@ export class Board {
       const run: Run = {
         control: new AbortController(),
         began: Date.now(),
-        activity: new RunEvidence(task.cwd),
+        activity: new RunEvidence(task.cwd, task.agent || 'codex'),
         denied: false,
         input:
           task.queued.text +
@@ -1132,6 +1148,10 @@ export class Board {
       const prompt = assessmentPrompt(stage, t, run.input, answer, activity, settings)
       const raw = await this.runtime!.inspect(choice, t.cwd, prompt, run.control.signal)
       assessment = parseAssessment(raw, settings, stage, answer, t.work?.verification, activity.checks)
+      if (stage === 'after' && settings.checks?.includes('ungrounded') !== false) {
+        const claimedLines = assessment.findings.flatMap((f) => (f.line ? [f.line] : []))
+        assessment.findings.push(...checkCopiedFacts(t, job, answer, claimedLines))
+      }
     } catch (e) {
       if (this.runs.get(t.id) !== run) return true
       if (run.cancelling) {
@@ -1524,7 +1544,12 @@ export class Board {
       if (m && (m.text || !run.messages.has(item.id))) {
         run.messages.set(item.id, m)
         if (method === 'item/completed' && ['change', 'action'].includes(m.role)) {
-          run.activity.add(item, m)
+          m.step = run.activity.add(item, m)
+          if (m.turnId && typeof m.id === 'string' && m.id.length <= 160) {
+            const refs = (task.stepRefs ||= [])
+            refs.push([m.turnId, m.id, m.step])
+            if (refs.length > 256) refs.shift()
+          }
         }
         if (run.messages.size > 180) this.trimRun(run)
         this.notify(task.id)
@@ -1604,8 +1629,14 @@ export class Board {
     }
     this.applyDecision(run, id, p, plan)
   }
-  private record(run: Run, plan: Decision, result: ApprovalRecord['result'], command?: string) {
-    run.activity.approval({ kind: plan.kind, result, command: command || undefined })
+  private record(
+    run: Run,
+    plan: Decision,
+    result: ApprovalRecord['result'],
+    command?: string,
+    itemId?: string
+  ) {
+    run.activity.approval({ kind: plan.kind, result, command: command || undefined }, itemId)
     const entry = { at: Date.now(), kind: plan.kind, result, reason: plan.risk }
     // Store only fixed explanations, never command arguments, credentials or plugin payloads.
     run.task.approvalLog = [entry, ...(run.task.approvalLog || [])].slice(0, 20)
@@ -1617,7 +1648,7 @@ export class Board {
         : undefined
     if (plan.action !== 'ask') {
       const allow = plan.action === 'allow'
-      this.record(run, plan, allow ? 'delegated' : 'blocked', command)
+      this.record(run, plan, allow ? 'delegated' : 'blocked', command, p.itemId)
       if (!allow) run.denied = true
       if (plan.action === 'stop') {
         run.securityStop = plan.risk
@@ -1647,7 +1678,7 @@ export class Board {
       detail: plan.detail,
       reason: typeof reason === 'string' ? reason : '',
     }
-    run.requests.set(key, { id, approval, decision: plan, command })
+    run.requests.set(key, { id, approval, decision: plan, command, itemId: p.itemId })
     this.requestStatus(run)
   }
   private requestStatus(run: Run) {
@@ -1680,7 +1711,7 @@ export class Board {
       const yes = input.decision === 'accept'
       if (!yes) run.denied = true
       this.rpc.respond(req.id, yes ? plan.yes : plan.no)
-      this.record(run, plan, yes ? 'accepted' : 'declined', req.command)
+      this.record(run, plan, yes ? 'accepted' : 'declined', req.command, req.itemId)
     }
     run.requests.delete(input.request)
     this.requestStatus(run)
