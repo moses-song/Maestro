@@ -24,13 +24,8 @@ export const rules = {
   goal: ['목적이 불분명함', '의도한 대상·산출물·완료 기준을 확인해야 하는 경우'],
   alternatives: ['방향 선택 필요', '양립할 수 없는 방법 중 하나를 고르거나 모두 비교해야 하는 경우'],
   conflict: ['자료 충돌·최신본 불명', '프로젝트나 첨부 파일의 수치·버전·출처가 서로 다른 경우'],
-  ungrounded: [
-    '근거가 부족한 생성 내용',
-    '요청한 결과물의 핵심 수치·인용·결론을 근거 없이 사실로 단정한 경우',
-  ],
-  impact: ['되돌리기 어려운 작업', '삭제·배포·승인 범위 밖의 외부 전송·유료 실행 등 영향이 큰 경우'],
-  privacy: ['민감정보 포함', '개인정보·비밀키·사내 제한 자료가 노출될 수 있는 경우'],
-  validation: ['필수 검증', '요청한 결과와 필수 테스트를 확인하고, 실패·누락과 근거 부족을 구분'],
+  cost: ['추가 비용 발생', '유료 자원 생성·가동, 결제 등 실행하면 추가 과금되는 작업을 시작하기 전'],
+  validation: ['핵심 결과 검증', '요청한 산출물이 완성됐고 필요한 동작이 되는지 확인'],
 } as const
 export type Rule = keyof typeof rules
 export const ruleKeys = Object.keys(rules) as Rule[]
@@ -39,7 +34,7 @@ export const verificationLabels = {
   passed: '통과',
   failed: '실패',
   missing: '결과 누락',
-  unverified: '확인 자료 부족',
+  unverified: '완료 확인 필요',
 } as const
 export type Verification = {
   proof?: 'general' | 'pull' | 'merge' | 'release' | 'ci'
@@ -50,18 +45,15 @@ export type Verification = {
 }
 export type Finding = {
   code: Rule | 'unverified' | 'check' | 'blocked' | 'question' | 'save'
-  excerpt?: string
-  line?: number
   detail: string
   question: string
   options: string[]
   skipped?: boolean
 }
-export const skippable = (f: Finding) => f.code === 'unverified' || f.code === 'ungrounded'
+export const skippable = (f: Finding) => f.code === 'unverified'
 export type Assessment = {
   verification: Verification[]
   summary: string
-  basis: 'grounded' | 'generated' | 'uncertain' | 'na'
   sources: string[]
   findings: Finding[]
 }
@@ -85,7 +77,7 @@ export const defaults: Required<Settings> = {
   memoryLimit: 88,
   autoMemory: true,
   syncSeconds: 4,
-  policyVersion: 2,
+  policyVersion: 3,
 }
 export type Prompt = Options & {
   text: string
@@ -115,7 +107,6 @@ export type Work = {
   stage?: 'before' | 'after'
   checkedBy?: string
   context?: string
-  basis?: Assessment['basis']
 }
 export type Task = {
   id: string
@@ -214,6 +205,7 @@ export type BoardState = {
   reviewEvidenceAvailable?: boolean
   gitReviewAvailable?: boolean
   scopedGitApprovalAvailable?: boolean
+  focusedReviewAvailable?: boolean
   reviewTraceAvailable?: boolean
   approvalPolicyAvailable?: boolean
   desktop?: boolean

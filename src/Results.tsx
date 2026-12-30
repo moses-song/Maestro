@@ -229,7 +229,7 @@ export function Findings({
       {!!rows.length && (
         <details className="verification" open={reviewing || rows.some((r) => r.state === 'planned')}>
           <summary>
-            필수 검증 ·{' '}
+            핵심 결과 검증 ·{' '}
             {rows.every((r) => r.state === 'planned')
               ? rows.length + '개 예정'
               : rows.filter((r) => r.state === 'passed').length + '/' + rows.length + ' 통과'}
@@ -273,22 +273,16 @@ export function Findings({
           <div className="finding" key={i}>
             <strong>
               {f.code === 'unverified'
-                ? '검토 요약으로 확인 불가'
+                ? verificationLabels.unverified
                 : f.code === 'check'
                   ? '자동 판정 확인'
                   : f.code in rules
                     ? rules[f.code as Rule][0]
                     : t.info}
             </strong>
-            {f.code === 'ungrounded' && f.excerpt && (
-              <blockquote>
-                <small>출처를 확인할 핵심 주장 · 답변 {f.line}행</small>
-                {f.excerpt}
-              </blockquote>
-            )}
             <RichText text={f.detail} />
             {f.question && !f.skipped && <b>{f.question}</b>}
-            {f.skipped && <p>근거 확인 없이 넘어간 항목입니다.</p>}
+            {f.skipped && <p>추가 확인을 건너뛰었습니다.</p>}
             <div className="chips">
               {(f.skipped ? [] : f.options).map((option, k) => (
                 <button key={k} className="secondary" onClick={() => choose(f.question + ' → ' + option)}>
@@ -297,7 +291,7 @@ export function Findings({
               ))}
               {t.work?.stage === 'after' && !f.skipped && skippable(f) && (
                 <button className="secondary" disabled={disabled} onClick={() => skip(i)}>
-                  근거 확인 없이 넘어가기
+                  추가 확인 건너뛰기
                 </button>
               )}
             </div>

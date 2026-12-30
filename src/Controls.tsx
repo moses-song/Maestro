@@ -467,7 +467,7 @@ export function SettingsForm({
               </section>
             )}
             <section className="rule-list">
-              {ruleKeys.map((k, i) => (
+              {ruleKeys.map((k) => (
                 <label key={k}>
                   <input
                     type="checkbox"
@@ -481,14 +481,14 @@ export function SettingsForm({
                   />
                   <span>
                     <strong>{rules[k][0]}</strong>
-                    {i >= 4 && <small>추천</small>}
+                    {k === 'validation' && <small>추천</small>}
                     <p>{rules[k][1]}</p>
                   </span>
                 </label>
               ))}
             </section>
             <p>
-              판정 오류와 저장 실패는 직접 확인이 필요합니다. Codex 추가 승인 방식은 실행·동기화에서
+              판정이 없거나 자료가 부족한 핵심 결과는 한 번에 묻습니다. Codex 실행 권한은 실행·동기화에서
               설정합니다.
             </p>
           </>
@@ -516,13 +516,11 @@ export function SettingsForm({
                     {state.scopedGitApprovalAvailable && ' · 확인된 GitHub main 조회 및 갱신(ff-only)'}
                   </span>
                   <strong>직접 확인</strong>
-                  <span>개인정보·비밀키 노출, 비용 발생, 외부 게시·추가 통신 권한, 영향이 불확실한 요청</span>
-                  <strong>자동 차단</strong>
-                  <span>보안 기능 해제, 외부 코드 즉시 실행 등 위협 징후</span>
+                  <span>과금 자원 가동·결제, 인증정보 탈취 의심 동작, 추가 권한이 필요한 실행</span>
                 </div>
                 <p>
-                  직접 승인에서도 보안 차단은 유지합니다. Codex가 Maestro에 보낸 요청에만 적용하며 백신을
-                  대신할 수 없습니다.
+                  단어만으로 업무를 강제 중단하지 않습니다. Codex가 요청한 실행 권한은 검토 기준과 별도로
+                  확인합니다.
                 </p>
               </section>
             )}

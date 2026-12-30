@@ -3,7 +3,9 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { RunEvidence, commandLabel } from '../server/verification.ts'
 import { messageOf } from '../server/policy.ts'
-import { parseAssessment, workerInstructions } from '../server/assessment.ts'
+import { parseAssessment, schema, workerInstructions } from '../server/assessment.ts'
+import { settingsFor } from '../server/policy.ts'
+import { fake } from './fixture.ts'
 import { defaults } from '../src/types.ts'
 import { evidenceLines } from '../src/review-evidence.ts'
 
@@ -153,7 +155,6 @@ test('a real local merge and matching main can resolve an inconclusive reviewer 
   const check = () =>
     parseAssessment(
       JSON.stringify({
-        basis: 'grounded',
         sources: ['이력'],
         findings: [],
         summary: '검토',
@@ -169,7 +170,6 @@ test('a real local merge and matching main can resolve an inconclusive reviewer 
       }),
       defaults,
       'after',
-      '',
       [],
       data.snapshot().checks
     )
@@ -183,39 +183,66 @@ test('a real local merge and matching main can resolve an inconclusive reviewer 
   run(data, 'git push origin main', 'aaaaaaa..ddddddd  main -> main')
   assert.equal(check().verification[0].state, 'unverified')
 })
-test('factual claims in the requested result survive filtering, not generic generation or execution notices', () => {
-  const facts = [
-    '첨부에 없는 업체가 전량 공급한다고 확정했다.',
-    '예산은 9억 원이다.',
-    '빌드 성공률이 98%로 향상됐다.',
-  ]
-  const events = [
-    '기존 테스트 113개 통과, 실패 0개',
-    '타입 검사 및 빌드 성공',
-    '대시보드 재시작 예약',
-    '다른 프로젝트 설정은 변경하지 않았습니다.',
-  ]
-  const answer = [...facts, ...events].join('\n')
-  const findings = [...facts, ...events, facts[0]].map((excerpt, i) => ({
-    code: 'ungrounded',
-    subject: i === facts.length + 3 ? 'operation' : 'claim',
-    detail: '원문에 없는 진술',
-    question: '출처를 확인할까요?',
+test('retired review categories cannot return through old settings or reviewer data', () => {
+  assert.deepEqual(defaults.checks, ['goal', 'alternatives', 'conflict', 'cost', 'validation'])
+  assert.deepEqual(settingsFor({ checks: ['privacy', 'goal', 'impact', 'ungrounded'] }).checks, [
+    'goal',
+    'cost',
+  ])
+  assert.deepEqual(settingsFor({ checks: ['ungrounded'] }).checks, defaults.checks)
+  assert.throws(() => settingsFor({ checks: ['unknown'] }))
+  const findings = ['ungrounded', 'privacy', 'impact'].map((code) => ({
+    code,
+    detail: '이전 사유',
+    question: '질문',
     options: [],
-    excerpt,
   }))
-  const review = JSON.stringify({
-    summary: '검토',
-    basis: 'uncertain',
+  const raw = JSON.stringify({
+    summary: '완료',
     sources: [],
     findings,
-    verification: [{ criterion: '보고서 작성', state: 'passed', evidence: '작업 결과' }],
+    verification: [{ criterion: '화면', state: 'passed', evidence: '열림' }],
   })
-  const result = parseAssessment(review, defaults, 'after', answer)
-  assert.deepEqual(
-    result.findings.map((f) => f.excerpt),
-    facts
+  assert.deepEqual(parseAssessment(raw, defaults, 'after').findings, [])
+  assert.doesNotMatch(JSON.stringify(schema), /subject|excerpt|basis|ungrounded|privacy|impact/)
+  assert.doesNotMatch(
+    workerInstructions(defaults),
+    /근거가 부족한 생성 내용|민감정보 포함|되돌리기 어려운 작업/
   )
-  assert.deepEqual(parseAssessment(review, defaults, 'before', answer).findings, [])
-  assert.match(workerInstructions(defaults), /핵심 수치·인용·결론/)
+})
+test('dashboard loads existing settings and drops obsolete questions without starting any work', () => {
+  const old = JSON.parse(
+    JSON.stringify({
+      settings: {
+        ...defaults,
+        policyVersion: 2,
+        checks: ['goal', 'alternatives', 'conflict', 'ungrounded', 'impact', 'privacy', 'validation'],
+      },
+      projects: [],
+      tasks: [
+        {
+          id: 'saved',
+          title: '이전 업무',
+          cwd: process.cwd(),
+          status: 'review',
+          managed: true,
+          findings: [
+            { code: 'privacy' },
+            { code: 'ungrounded' },
+            { code: 'impact' },
+            { code: 'goal', question: '목표 확인' },
+          ],
+        },
+      ],
+    })
+  )
+  const { board, calls } = fake(old)
+  const snapshot = board.snapshot()
+  assert.equal(snapshot.focusedReviewAvailable, true)
+  assert.deepEqual(snapshot.settings.checks, defaults.checks)
+  assert.deepEqual(
+    snapshot.tasks[0].findings?.map((f) => f.code),
+    ['goal']
+  )
+  assert.equal(calls.length, 0)
 })

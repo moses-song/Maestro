@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { approvalLookup, decideApproval, type Decision } from './approvals.ts'
 import { ResultFiles } from './result-files.ts'
-import { checkCopiedFacts } from './result-claims.ts'
 import { heldMessage, isWriterConflict, resumeOrContinue, WriterBlocked } from './continuation.ts'
 import { realpathSync, statSync } from 'node:fs'
 import { isAbsolute, normalize } from 'node:path'
@@ -27,6 +26,7 @@ import {
   messageOf,
   promptFor,
   optionsFor,
+  retiredRules,
   settingsFor,
   titleOf,
   validatedText,
@@ -86,7 +86,7 @@ type Run = {
   items: Map<string, Payload>
   seenRequests: Set<RpcId>
   lookups: Set<RpcId>
-  securityStop?: string
+  expandedScope?: boolean
   diff: string
 }
 const dir = (value: unknown) => {
@@ -186,6 +186,14 @@ export class Board {
     this.taskAliases = new Map(Object.entries(saved.taskAliases || {}))
     this.hiddenTasks = new Set(saved.hiddenTasks)
     for (const t of saved.tasks) {
+      if (t.findings?.some((finding) => retiredRules.includes(finding.code))) {
+        t.findings = t.findings.filter((finding) => !retiredRules.includes(finding.code))
+        // Loading a saved dashboard must never execute queued work or approve a pending request.
+        if (t.status === 'review' && !t.needsInput) {
+          const remaining = t.findings.find((f) => !f.skipped)
+          t.info = remaining ? '남은 검토 항목 확인' : '이전 검토 기준 해제 · 기존 업무 상태 유지'
+        }
+      }
       // Recover an unsubmitted request saved by an older version without replaying it on startup.
       if (
         t.status === 'stopped' &&
@@ -244,6 +252,7 @@ export class Board {
       reviewEvidenceAvailable: true,
       gitReviewAvailable: true,
       scopedGitApprovalAvailable: true,
+      focusedReviewAvailable: true,
       reviewTraceAvailable: true,
       reviewTransferAvailable: true,
       connected: this.connected,
@@ -832,7 +841,7 @@ export class Board {
     if (old?.status === 'review' && old.work?.stage === 'after' && old.findings?.some((f) => !f.skipped)) {
       const questions = old.findings
         .filter((f) => !f.skipped)
-        .map((f) => (f.line ? '결과 ' + f.line + '행 · ' : '') + (f.question || f.detail))
+        .map((f) => f.question || f.detail)
         .join('\n')
         .slice(0, 5000)
       job.text = validatedText(
@@ -1147,11 +1156,14 @@ export class Board {
       }
       const prompt = assessmentPrompt(stage, t, run.input, answer, activity, settings)
       const raw = await this.runtime!.inspect(choice, t.cwd, prompt, run.control.signal)
-      assessment = parseAssessment(raw, settings, stage, answer, t.work?.verification, activity.checks)
-      if (stage === 'after' && settings.checks?.includes('ungrounded') !== false) {
-        const claimedLines = assessment.findings.flatMap((f) => (f.line ? [f.line] : []))
-        assessment.findings.push(...checkCopiedFacts(t, job, answer, claimedLines))
-      }
+      assessment = parseAssessment(
+        raw,
+        settings,
+        stage,
+        t.work?.verification,
+        activity.checks,
+        run.expandedScope
+      )
     } catch (e) {
       if (this.runs.get(t.id) !== run) return true
       if (run.cancelling) {
@@ -1180,14 +1192,15 @@ export class Board {
         summary: assessment.summary,
         sources: assessment.sources,
         checkedBy: who,
-        basis: assessment.basis,
       })
     t.findings = assessment.findings
-    if (stage === 'after' && run.denied)
+    // With validation on, only unresolved outcomes need a follow-up.
+    // The reviewer also sees declined permissions and the answer length limit.
+    if (stage === 'after' && !assessment.verification.length && run.denied)
       t.findings.push(
         issue('blocked', '일부 실행 요청이 거절되었습니다.', '누락된 작업이 있는지 확인해 주세요.')
       )
-    if (stage === 'after' && answer.length > 24000)
+    if (stage === 'after' && !assessment.verification.length && answer.length > 24000)
       t.findings.push(
         issue('check', '검토 입력 길이를 초과해 일부 결과만 확인했습니다.', '전체 결과를 직접 확인해 주세요.')
       )
@@ -1197,9 +1210,9 @@ export class Board {
         run,
         'review',
         first.code === 'unverified'
-          ? '확인 자료 부족'
+          ? '완료 확인 필요'
           : first.code === 'validation'
-            ? '필수 검증 실패·누락'
+            ? '핵심 결과 실패·누락'
             : first.code in rules
               ? rules[first.code as keyof typeof rules][0]
               : '추가 확인 필요',
@@ -1290,8 +1303,7 @@ export class Board {
       cwd: dir(t.cwd),
       developerInstructions: instructions,
       sandbox: job.access,
-      // Keep the RPC prompt in Maestro so that cost, privacy and threat checks
-      // run before any permission is granted. Never request a session grant.
+      // Review individual permission requests. Never grant access for an entire session.
       approvalPolicy: 'on-request',
       approvalsReviewer: 'user',
       ...(job.approvalMode === 'delegate' ? { config: { allow_login_shell: false } } : {}),
@@ -1452,6 +1464,7 @@ export class Board {
       input: [{ type: 'text', text: extra, text_elements: [] }],
     })
     if (this.runs.get(id) === run) {
+      run.expandedScope = true
       run.input += '\n추가 지시 · ' + extra
       if (run.task.work) run.task.work.prompt += '\n추가 지시 · ' + extra
     }
@@ -1517,10 +1530,6 @@ export class Board {
       task.queued = undefined
       run.lookups.clear()
       run.requests.clear()
-      if (run.securityStop) {
-        task.findings = [issue('blocked', run.securityStop, '차단된 동작을 제외하고 새로 요청해 주세요.')]
-        return this.finish(run, 'review', '보안 위험 차단 · 작업 중단', true)
-      }
       if (turn.status !== 'completed') {
         return this.finish(
           run,
@@ -1590,7 +1599,6 @@ export class Board {
       t.threadId !== p.threadId ||
       !run.attached ||
       run.cancelling ||
-      run.securityStop ||
       t.checking
     )
       return this.rpc.fail(id)
@@ -1618,8 +1626,7 @@ export class Board {
       run.lookups.add(id)
       void lookup.then((evidence) => {
         if (!run.lookups.delete(id) || this.runs.get(t.id) !== run) return
-        if (run.cancelling || run.securityStop || t.checking || p.turnId !== run.turn)
-          return this.rpc.respond(id, plan.no)
+        if (run.cancelling || t.checking || p.turnId !== run.turn) return this.rpc.respond(id, plan.no)
         const checked =
           evidence &&
           decideApproval(t, method, p, run.items.get(p.itemId), evidence.registration, evidence.git)
@@ -1650,21 +1657,7 @@ export class Board {
       const allow = plan.action === 'allow'
       this.record(run, plan, allow ? 'delegated' : 'blocked', command, p.itemId)
       if (!allow) run.denied = true
-      if (plan.action === 'stop') {
-        run.securityStop = plan.risk
-        run.task.info = '보안 위험 차단 · 중단 요청 중'
-        if (run.task.next) run.task.next.paused = true
-        run.cancelling = true
-        for (const req of run.requests.values()) {
-          if (req.decision) this.rpc.respond(req.id, req.decision.no)
-          else this.rpc.fail(req.id)
-        }
-        run.requests.clear()
-        run.task.needsInput = false
-        run.task.status = 'running'
-      }
       this.rpc.respond(id, allow ? plan.yes : plan.no)
-      if (run.securityStop) void this.interrupt(run)
       this.save()
       this.notify(run.task.id)
       return
@@ -1696,10 +1689,7 @@ export class Board {
   resolve(input: Payload) {
     const run = this.runs.get(input.id)
     const req = run?.requests.get(input.request)
-    check(
-      run && req && !run.cancelling && !run.task.checking && !run.securityStop,
-      '이미 처리되었거나 만료된 요청입니다.'
-    )
+    check(run && req && !run.cancelling && !run.task.checking, '이미 처리되었거나 만료된 요청입니다.')
     if (req.approval.kind === 'questions') {
       const answers = Object.fromEntries(
         req.approval.questions!.map((q) => [q.id, { answers: [validatedText(input.answers?.[q.id], 4000)] }])

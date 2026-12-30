@@ -19,6 +19,12 @@ const reserved =
   /^(?:\.|node_modules$|AppData$|Windows$|System32$|ProgramData$|con$|nul$|prn$|aux$|(?:lpt|com)\d$)/i
 const instructions = /^(?:agents?|claude|copilot-instructions|skill|gemini|instructions)(?:\.|$)/i
 
+export function ordinaryContent(text: string) {
+  return !/[\0]|-----BEGIN [\w ]*PRIVATE KEY|(?:password|api[_-]?key|secret|token|비밀번호)["']?\s*[:=]|bearer\s+\S+|(?:sk-|ghp_|github_pat_)[a-z\d_-]{15,}|\b[\w.+-]{1,80}@[\w.-]{1,120}\.\w+|\d{6}[- ][1-8]\d{6}|01[016789][ -]?\d{3,4}[ -]?\d{4}|주민등록번호|여권번호|신용카드번호/i.test(
+    text
+  )
+}
+
 // Only inspect the requested regular file. Never add its contents to a prompt,
 // a decision record or an exception. Treat unreadable and binary data as unknown.
 function ordinaryText(path: string, stat: Stats) {
@@ -36,9 +42,7 @@ function ordinaryText(path: string, stat: Stats) {
     const bytes = Buffer.alloc(stat.size + 1)
     if (readSync(fd, bytes) !== stat.size) return false
     const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, stat.size))
-    return !/[\0]|-----BEGIN [\w ]*PRIVATE KEY|(?:password|api[_-]?key|secret|token|비밀번호)["']?\s*[:=]|bearer\s+\S+|(?:sk-|ghp_|github_pat_)[a-z\d_-]{15,}|\b[\w.+-]{1,80}@[\w.-]{1,120}\.\w+|\d{6}[- ][1-8]\d{6}|01[016789][ -]?\d{3,4}[ -]?\d{4}|주민등록번호|여권번호|신용카드번호/i.test(
-      text
-    )
+    return ordinaryContent(text)
   } finally {
     closeSync(fd)
   }

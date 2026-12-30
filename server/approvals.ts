@@ -1,13 +1,22 @@
 import { isAbsolute } from 'node:path'
 import type { ApprovalRecord, Task } from '../src/types.ts'
 import type { Payload, Transport } from './codex.ts'
-import { gitOperation, inProject, localRead, newFolder, onlyKeys, projectReads } from './approval-scope.ts'
+import {
+  gitOperation,
+  inProject,
+  localRead,
+  newFolder,
+  onlyKeys,
+  ordinaryContent,
+  projectReads,
+} from './approval-scope.ts'
 import { trustedGitOrigin } from './git-approval.ts'
+import { operationReview } from './operation-review.ts'
 
 type Kind = ApprovalRecord['kind']
 export type Decision = {
   kind: Kind
-  action: 'allow' | 'ask' | 'deny' | 'stop'
+  action: 'allow' | 'ask' | 'deny'
   risk: string
   detail: string
   yes: Payload
@@ -15,34 +24,7 @@ export type Decision = {
   verifyGit?: 'lookup' | 'pull'
 }
 
-const sensitive =
-  /개인정보|주민등록|연락처|전화번호|환자|고객|급여|비밀|인증|비밀번호|암호|토큰|기밀|민감|사내\s*자료|api[ _-]?key|\.env\b|\.ssh\b|\.aws\b|\.codex\b|(?:^|[\s/\\'"])\.git\b|\.agents\b|credentials?|secret|token|private|password|passwd|cookie|auth\.json|id_rsa|id_ed25519|(?:sk-|ghp_|github_pat_)[a-z\d_-]{15,}|bearer\s+\S+|(?:patient|customer|payroll)|\b[\w.+-]{1,80}@[\w.-]{1,120}\.\w+|\d{6}[- ][1-8]\d{6}|01[016789][ -]?\d{3,4}[ -]?\d{4}|-----BEGIN [\w ]*PRIVATE KEY/i
-const paid =
-  /비용|유료|과금|결제|구매|주문|구독|청구|송금|요금|billing|payments?|purchase|checkout|charge|subscribe|spend|credits?|paid\b|invoice/i
-const outbound =
-  /https?:\/\/|ftp:\/\/|\b(?:upload|publish|deploy|send|push|curl|wget|scp|ssh|sftp|post|share)\b|invoke-(?:webrequest|restmethod)/i
-const mutate =
-  /삭제|덮어쓰|초기화|이동|재설치|제거|(?:^|[^a-z])(?:rm|del|erase|rmdir|mv|move|delete|remove|reset|clean|restore|overwrite|truncate|format|set-content|clear-content|out-file)(?:$|[^a-z])/i
-const threats: [RegExp, string][] = [
-  [
-    /(?:set|add|remove)-mppreference|disableantispyware|disablerealtimemonitoring|(?:sc(?:\.exe)?\s+(?:stop|config)|stop-service|set-service)[^\n]*(?:windefend|mpssvc|securityhealthservice)|netsh[^\n]*firewall[^\n]*\boff\b|(?:백신|실시간 보호|방화벽)\s*(?:끄기|해제|비활성화)/i,
-    'PC 보안 기능을 약화시키는 요청입니다.',
-  ],
-  [
-    /(?:\b(?:iwr|irm|curl|wget|invoke-webrequest|invoke-restmethod)\b|download(?:file|string)|https?:\/\/)[^\n]*\|\s*(?:iex|invoke-expression|(?:ba|z)?sh|powershell|pwsh|cmd|python|node)\b|(?:\biex\b|invoke-expression)[^\n]*(?:https?:|download|iwr\b|irm\b)|\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*\s-(?:e|ec|enc(?:odedcommand)?)\s+|mshta(?:\.exe)?\s+https?:/i,
-    '외부 코드를 바로 실행하거나 명령을 숨기는 동작이 감지됐습니다.',
-  ],
-  [
-    /\b(?:mimikatz|sekurlsa|vssadmin\s+delete\s+shadows|bcdedit\s+\/set|diskpart\s+\/s|mkfs\.\w+)\b|(?:currentversion[\\/]+run(?:once)?\b|start menu[\\/]programs[\\/]startup[\\/])|(?:^|\s)rm\s+-[a-z]*r[a-z]*\s+\/(?:\*|\s|$)/i,
-    '시스템 손상, 자동 실행 등록 또는 인증정보 탈취 징후가 있습니다.',
-  ],
-]
-
-function caution(text: string) {
-  if (sensitive.test(text)) return '개인정보나 인증 정보가 포함될 수 있습니다. 대상과 노출 범위를 확인하세요.'
-  if (paid.test(text)) return '비용이 발생할 수 있습니다. 금액과 결제 대상을 확인하세요.'
-  if (mutate.test(text)) return '원본을 변경하거나 삭제할 수 있습니다. 대상과 복구 방법을 확인하세요.'
-}
+export const credentialTools = new Set(['mimikatz', 'sekurlsa'])
 
 function readOnly(hints: Payload | undefined) {
   return hints?.readOnlyHint === true && hints.destructiveHint === false && hints.openWorldHint === false
@@ -121,7 +103,7 @@ function safeAdd(task: Task, changes: unknown) {
         c.kind.type === 'add' &&
         typeof c.diff === 'string' &&
         c.diff.length <= 64000 &&
-        !c.diff.includes('\0') &&
+        ordinaryContent(c.diff) &&
         inProject(task.cwd, c.path, 'new')
     )
   )
@@ -234,14 +216,6 @@ export function decideApproval(
   const text = [detail, p.reason, p.message].filter(Boolean).join('\n')
   if (text.length > 150000) return decide('deny', '요청 전체를 검토할 수 없어 권한을 부여하지 않았습니다.')
   if (
-    /(?:악성코드|바이러스|랜섬웨어)\s*(?:감지|탐지|발견|의심)|(?:malware|trojan|ransomware|virus)\s+(?:detected|found)|threat\s+detected/i.test(
-      text
-    )
-  )
-    return decide('stop', '악성코드 탐지 또는 감염 의심 신호가 있습니다.')
-  const threat = threats.find(([pattern]) => pattern.test(detail))
-  if (threat) return decide('stop', threat[1])
-  if (
     command &&
     ((!net && (typeof p.command !== 'string' || !p.command.trim())) ||
       (net && !net.host) ||
@@ -262,10 +236,10 @@ export function decideApproval(
       meta.codex_requires_user_input)
   )
     return decide('deny', '로그인·입력 폼 등 일반 도구 승인과 다른 요청은 직접 연결해야 합니다.')
-  const risk = caution(permissions || plugin ? text.replaceAll('\\\\', '\\') : text)
-  if (risk) return decide('ask', risk)
+  const review = operationReview(command ? p.command : undefined, plugin ? meta : undefined, credentialTools)
+  if (review) return decide('ask', review)
   if (net || (permissions && p.permissions.network?.enabled) || p.additionalPermissions?.network?.enabled)
-    return decide('ask', '외부 통신 권한입니다. 전송 대상과 비용을 확인하세요.')
+    return decide('ask', '외부 통신 권한입니다. 전송 대상과 내용을 확인하세요.')
   if (task.approvalMode !== 'delegate') return decide('ask', '이 업무는 직접 승인으로 설정돼 있습니다.')
   if (p.environmentId != null && p.environmentId !== 'local')
     return decide('ask', '로컬 실행 환경을 확인할 수 없습니다.')
@@ -341,7 +315,5 @@ export function decideApproval(
       }
     }
   }
-  if (outbound.test(p.command))
-    return decide('ask', '대신 승인 범위를 벗어난 통신입니다. 수신처와 전송 내용을 확인하세요.')
   return decide('ask', '명령의 영향과 접근 범위를 확인하세요.')
 }
