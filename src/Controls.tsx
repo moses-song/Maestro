@@ -513,18 +513,23 @@ export function SettingsForm({
                 <div className="policy-guide">
                   <strong>대신 승인</strong>
                   <span>
-                    {state.scopedReadsAvailable
-                      ? '작업 폴더의 파일 읽기·검색, 로컬 Git 상태·변경 요약, 로컬 파일 플러그인 조회'
-                      : '작업 폴더·로컬 파일 플러그인 조회'}
-                    {' · 폴더 수정 시 새 폴더·텍스트 문서 생성'}
+                    {state.scopedEditsAvailable
+                      ? '작업 폴더의 복합 조회·검색과 로컬 Git 이력 확인 · 폴더 수정 시 하위 폴더·텍스트 문서 생성과 직접 지시한 파일 수정'
+                      : state.scopedReadsAvailable
+                        ? '작업 폴더의 파일 읽기·검색, 로컬 Git 상태·변경 요약, 로컬 파일 플러그인 조회 · 폴더 수정 시 새 폴더·텍스트 문서 생성'
+                        : '작업 폴더·로컬 파일 플러그인 조회 · 폴더 수정 시 새 폴더·텍스트 문서 생성'}
                     {state.scopedGitApprovalAvailable && ' · 확인된 GitHub main 조회 및 갱신(ff-only)'}
                   </span>
                   <strong>직접 확인</strong>
-                  <span>과금 자원 가동·결제, 인증정보 탈취 의심 동작, 추가 권한이 필요한 실행</span>
+                  <span>
+                    과금 자원 가동·결제, 인증정보 탈취 의심 동작, 파일 이동·삭제, 지시 범위 밖의 변경과 추가
+                    권한
+                  </span>
                 </div>
                 <p>
-                  단어만으로 업무를 강제 중단하지 않습니다. Codex가 요청한 실행 권한은 검토 기준과 별도로
-                  확인합니다.
+                  {state.scopedEditsAvailable
+                    ? '재시도도 같은 기준으로 판단해 해당 요청만 허용합니다. 파일 경로를 지정하면 그 파일만 수정할 수 있습니다.'
+                    : 'Codex가 요청한 실행 권한은 검토 기준과 별도로 확인합니다.'}
                 </p>
               </section>
             )}

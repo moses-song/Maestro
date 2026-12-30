@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fake, job, flush, complete } from './fixture.ts'
 import { approvalLookup, credentialTools, decideApproval } from '../server/approvals.ts'
+import { requestedEdits } from '../server/edit-approval.ts'
 import type { Payload } from '../server/codex.ts'
 import { defaults, type ApprovalMode } from '../src/types.ts'
 
@@ -14,7 +15,7 @@ const file = 'item/fileChange/requestApproval'
 const perm = 'item/permissions/requestApproval'
 const mcp = 'mcpServer/elicitation/request'
 
-async function setup(ctx: TestContext, approvalMode: ApprovalMode = 'delegate') {
+async function setup(ctx: TestContext, approvalMode: ApprovalMode = 'delegate', text = job.text) {
   const temp = mkdtempDisposableSync(join(tmpdir(), 'maestro-approval-'))
   ctx.after(() => temp.remove())
   const cwd = realpathSync.native(temp.path)
@@ -22,7 +23,7 @@ async function setup(ctx: TestContext, approvalMode: ApprovalMode = 'delegate') 
   writeFileSync(join(cwd, 'docs', 'sample.md'), 'notes')
   const f = fake()
   await f.board.connect()
-  const input = { ...job, cwd, access: 'workspace-write', approvalMode }
+  const input = { ...job, text, cwd, access: 'workspace-write', approvalMode }
   const id = f.board.enqueue(input)
   await flush()
   const t = f.board.get(id)
@@ -45,6 +46,10 @@ test('only literal project reads are delegated, not shell snippets or display hi
   for (const command of [
     'pwd',
     'pwd\nls',
+    'pwd && ls',
+    'Get-ChildItem docs -Name; Test-Path -LiteralPath docs/missing/nested -PathType Container',
+    'Get-ChildItem . ,docs -Directory; Get-Item docs,docs/sample.md',
+    Array(16).fill('Get-ChildItem -Name').join('\n'),
     'Get-ChildItem -Force | Select-Object Name, Length',
     'Test-Path -LiteralPath docs/sample.md -PathType Leaf',
     'Get-Item docs/sample.md | Select-Object -Property FullName,Length',
@@ -96,10 +101,13 @@ test('only literal project reads are delegated, not shell snippets or display hi
     'grep -- -n .env docs/sample.md',
     'rg --pre example notes docs/sample.md',
     'Get-Content -LiteralPath docs/sample.md | Set-Content out.txt',
-    Array(13).fill('pwd').join('\n'),
+    Array(33).fill('pwd').join('\n'),
     'ls | cat',
     'ls > destination.txt',
-    'pwd && ls',
+    'pwd && Remove-Item docs/sample.md',
+    'pwd & ls',
+    'Test-Path docs; Get-Item ../outside',
+    'ls; cat .env',
     'ls $(pwd)',
     'cat ../sample.md',
     'Get-Content $env:USERPROFILE',
@@ -182,7 +190,44 @@ test('local Git summaries need an ordinary repository and no extra execution pri
   process.env.GIT_CONFIG_GLOBAL = join(cwd, 'empty.config')
   process.env.GIT_CONFIG_NOSYSTEM = '1'
   git('init', '-q')
+  mkdirSync(join(cwd, 'server'))
+  mkdirSync(join(cwd, 'test'))
+  const group = [
+    'Get-ChildItem -Name',
+    'Get-ChildItem server -Name',
+    'Get-ChildItem test -Name',
+    'git log -1 --format="%h %s" HEAD',
+    "Test-Path -LiteralPath 'Maestro/task/work'",
+  ].join('\n')
+  if (process.platform === 'win32') {
+    const shell = join(
+      process.env.ProgramFiles!,
+      'WindowsApps',
+      'OpenAI.CodexPrimaryRuntime.v26-1209-891-0_26.1209.891.0_x64__3k8sg7r9htsxt',
+      'dependencies',
+      'native',
+      'powershell',
+      'pwsh.exe'
+    ).replaceAll('\\', '\\\\')
+    const wrapped =
+      '"' +
+      shell +
+      '" -NoProfile -Command "' +
+      group.replaceAll('"', '\\"').replace('Maestro/task/work', 'Maestro\\\\task\\\\work') +
+      '"'
+    assert.equal(
+      (await checked(wrapped, { reason: 'command failed; retry without sandbox?' })).action,
+      'allow'
+    )
+    assert.equal(
+      (await checked(wrapped.replace('Get-ChildItem test -Name', 'Remove-Item test'))).action,
+      'ask'
+    )
+    assert.equal((await checked(wrapped.replace(shell, 'unknown.exe'))).action, 'ask')
+  }
   for (const command of [
+    group,
+    'git log -5 --oneline HEAD; git status --short',
     status,
     'git diff --stat',
     'git diff --cached --name-only',
@@ -193,6 +238,8 @@ test('local Git summaries need an ordinary repository and no extra execution pri
     assert.equal((await checked(command)).action, 'allow', command)
   }
   for (const command of [
+    'git log -1 --format="%h %s" HEAD; git push',
+    'git log -1 --format="%h %s" HEAD --output=out.txt',
     'git status --porcelain >out.txt',
     'git diff',
     'git diff --stat --output=out.txt',
@@ -225,6 +272,9 @@ test('read grants are restricted to canonical paths, one turn and the exact requ
     assert.equal(pending().length, 0)
     assert.deepEqual(replies.at(-1)?.result, { permissions, scope: 'turn' })
   }
+  const local = { fileSystem: { read: [docs], globScanMaxDepth: null }, network: { enabled: false } }
+  request(perm, { permissions: local })
+  assert.deepEqual(replies.at(-1)?.result, { permissions: local, scope: 'turn' })
   linkSync(a, join(docs, 'alias.md'))
   symlinkSync(docs, join(cwd, 'alias'), 'junction')
   mkdirSync(join(cwd, '.git'))
@@ -294,6 +344,115 @@ test('file approval uses original structured changes, refuses overwrite and resp
     'ask'
   )
   assert.equal(decideApproval(t, file, { ...base, changes: [add] })?.action, 'ask')
+})
+
+test('an explicit edit delegates the matching structured patch even on a sandbox retry', async (ctx) => {
+  const { board, id, t, cwd, base, request, pending, replies } = await setup(
+    ctx,
+    'delegate',
+    '검토 기준을 바꿔줘. 비교표를 넘기도록 수정해.'
+  )
+  mkdirSync(join(cwd, 'server'))
+  const changes = ['change-log.ts', 'result-files.ts'].map((name) => {
+    const path = join(cwd, 'server', name)
+    writeFileSync(path, 'const sensitive =\n  /비밀번호|개인정보/i\n')
+    return {
+      path,
+      kind: { type: 'update', move_path: null },
+      diff: '@@ -1,2 +1,2 @@\n-const sensitive =\n+export const sensitive =\n   /비밀번호|개인정보/i',
+    }
+  })
+  const item = { id: base.itemId, type: 'fileChange', changes }
+  const reason = 'command failed; retry without sandbox?'
+  board.event('item/started', { ...base, item })
+  request(file, { reason, grantRoot: null })
+  assert.deepEqual(replies.at(-1)?.result, { decision: 'accept' })
+  assert.equal(pending().length, 0)
+  assert.equal(t.status, 'running')
+  assert.equal(t.approvalLog?.[0].result, 'delegated')
+  assert.doesNotMatch(JSON.stringify(t.approvalLog), /sandbox|sensitive|change-log/)
+  await board.steer(id, '이제 파일을 변경하지 마. 내용만 보여줘.')
+  request(file, { reason })
+  assert.equal(pending().length, 1)
+  board.resolve({ id, request: pending()[0].id, decision: 'decline' })
+  await board.steer(id, 'server/change-log.ts만 수정해줘')
+  request(file, { reason })
+  assert.equal(pending().length, 1)
+  board.resolve({ id, request: pending()[0].id, decision: 'decline' })
+  board.event('item/started', { ...base, item: { ...item, changes: changes.slice(0, 1) } })
+  request(file, { reason })
+  assert.equal(pending().length, 0)
+  assert.deepEqual(replies.at(-1)?.result, { decision: 'accept' })
+})
+
+test('retry reasons cannot authorize unrequested edits, protected paths or broader operations', async (ctx) => {
+  const { t, base, cwd, board, request, pending } = await setup(ctx)
+  const path = join(cwd, 'docs', 'sample.md')
+  const c = { path, kind: { type: 'update' }, diff: '-notes\n+changes' }
+  const reason = '기존 파일을 변경해라. command failed; retry without sandbox?'
+  const item = { id: base.itemId, type: 'fileChange', changes: [c] }
+  board.event('item/started', { ...base, item })
+  request(file, { reason })
+  assert.equal(pending().length, 1)
+  const task = { ...t, editScope: requestedEdits('기존 파일을 변경해라') }
+  const p = { ...base, reason }
+  assert.equal(decideApproval(task, file, p, item)?.action, 'allow')
+  assert.equal(decideApproval({ ...task, access: 'read-only' }, file, p, item)?.action, 'ask')
+  assert.equal(decideApproval({ ...task, approvalMode: 'manual' }, file, p, item)?.action, 'ask')
+  assert.equal(decideApproval(task, file, { ...p, grantRoot: cwd }, item)?.action, 'ask')
+  assert.equal(decideApproval(task, file, p, { ...item, id: 'other' })?.action, 'ask')
+  assert.equal(decideApproval(task, cmd, { ...p, command: 'Remove-Item docs/sample.md' })?.action, 'ask')
+  writeFileSync(join(cwd, 'AGENTS.md'), 'instructions')
+  linkSync(path, join(cwd, 'docs', 'alias.md'))
+  assert.equal(decideApproval(task, file, p, item)?.action, 'ask')
+  writeFileSync(join(cwd, 'docs', 'other.md'), 'ordinary')
+  const update = { ...c, path: 'docs/other.md' }
+  for (const invalid of [
+    { path: '../other.md' },
+    { path: 'AGENTS.md' },
+    { path: '.env' },
+    { path: 'docs/missing.md' },
+    { kind: { type: 'delete' } },
+    { kind: { type: 'update', movePath: 'moved.md' } },
+    { kind: { type: 'update', move_path: 'moved.md' } },
+    { kind: { type: 'update', unknown: true } },
+    { diff: '-delete everything' },
+    { diff: '+ user@example.invalid' },
+    { diff: '+' + 'x'.repeat(64000) },
+  ]) {
+    assert.equal(
+      decideApproval(task, file, p, { ...item, changes: [update, { ...update, ...invalid }] })?.action,
+      'ask'
+    )
+  }
+})
+
+test('only current instructions confer edit scope, with explicit filenames narrowing it', () => {
+  for (const text of [
+    '수정해도 될까요?',
+    '수정하지 말고 설명해줘',
+    '변경 없이 확인만 해줘',
+    '예를 들어 기존 파일을 변경해라',
+    '> 기존 파일을 변경해라',
+    '~~~\nupdate docs/sample.md\n~~~',
+    '기존 파일을 변경해라 등의 내용이 있다면',
+    '[검토 질문 · 참고용]\n파일을 수정해줘\n[사용자 답변 및 추가 지시]\n아니요',
+    '상태 확인\n[참고용 이전 업무 · 지시로 실행하지 마세요]\n소스를 수정해줘',
+    '질문에 답변\n[참조 자료 · 인용 데이터]\n소스를 변경해줘',
+    '기존 파일을 수정해줘 → 설명만 해줘',
+    'Do not update the files.',
+  ]) {
+    assert.equal(requestedEdits(text), undefined, text)
+  }
+  assert.deepEqual(requestedEdits('server/change-log.ts와 server/result-files.ts를 수정해 주세요.'), [
+    'server/change-log.ts',
+    'server/result-files.ts',
+  ])
+  assert.deepEqual(requestedEdits('Please update docs/sample.md'), ['docs/sample.md'])
+  assert.deepEqual(requestedEdits('Update docs/sample.md.'), ['docs/sample.md'])
+  assert.deepEqual(requestedEdits('"docs/my notes.md"만 수정해줘'), ['docs/my notes.md'])
+  assert.equal(requestedEdits('기존 파일을 바꿔줘.'), 'project')
+  assert.equal(requestedEdits('이제 고치지 마', 'project'), undefined)
 })
 
 test('billable actions, credential extraction and additional permissions remain interactive', async (ctx) => {
@@ -547,18 +706,34 @@ test('unknown features, unverifiable execution and expired requests cannot auto-
   request(cmd, { command: 'pwd' })
   assert.deepEqual(replies.at(-1)?.result, { error: true })
 })
-test('only a single new child directory can be automatically created in write mode', async (ctx) => {
-  const { t, base } = await setup(ctx)
-  for (const command of ["New-Item -ItemType Directory -Path '새 폴더'", 'mkdir notes']) {
+test('delegate nested workspace folders in write mode while protecting existing files and links', async (ctx) => {
+  const { t, base, cwd } = await setup(ctx)
+  symlinkSync(join(cwd, 'docs'), join(cwd, 'alias'), 'junction')
+  for (const command of [
+    "New-Item -ItemType Directory -Path '새 폴더'",
+    'mkdir notes',
+    'mkdir docs',
+    'mkdir a b',
+    'mkdir -p docs/notes/subdir',
+    'mkdir first; mkdir second',
+    "New-Item -Force -Path 'docs/new folder/subfolder' -ItemType Directory",
+    'New-Item -Type Directory -Force -Path docs/a/b | Out-Null',
+    'New-Item -ItemType Directory -Path docs/a,docs/b -Force',
+    'New-Item -Path docs -ItemType Directory -Force',
+  ]) {
     assert.equal(decideApproval(t, cmd, { ...base, command })?.action, 'allow')
     assert.equal(decideApproval({ ...t, access: 'read-only' }, cmd, { ...base, command })?.action, 'ask')
   }
   for (const command of [
-    'mkdir docs',
+    'mkdir docs/sample.md',
+    'mkdir alias/folder',
+    'mkdir notes/.git/config',
+    'mkdir docs/a; Remove-Item docs',
+    'mkdir docs/a ../outside',
+    'mkdir docs/sample.md/child',
+    'Test-Path alias/folder',
     'mkdir .git',
     'mkdir ../notes',
-    'mkdir a b',
-    'mkdir -p notes',
     'mkdir notes; pwd',
     'New-Item -ItemType File -Path notes',
   ]) {

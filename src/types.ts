@@ -85,6 +85,7 @@ export const defaults: Required<Settings> = {
 }
 export type Prompt = Options & {
   text: string
+  editScope?: 'project' | string[]
   after?: string
   attachments?: { name: string; text: string }[]
 }
@@ -206,6 +207,7 @@ export type MemoryInfo = {
 }
 export type BoardState = {
   fileReviewAvailable?: boolean
+  scopedEditsAvailable?: boolean
   reviewTransferAvailable?: boolean
   reviewEvidenceAvailable?: boolean
   gitReviewAvailable?: boolean
