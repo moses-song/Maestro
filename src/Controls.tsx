@@ -511,9 +511,12 @@ export function SettingsForm({
                 </p>
                 <div className="policy-guide">
                   <strong>대신 승인</strong>
-                  <span>작업 폴더·로컬 파일 플러그인 조회, 폴더 수정 시 새 폴더·텍스트 문서 생성</span>
+                  <span>
+                    작업 폴더·로컬 파일 플러그인 조회, 폴더 수정 시 새 폴더·텍스트 문서 생성
+                    {state.scopedGitApprovalAvailable && ' · 확인된 GitHub main 조회 및 갱신(ff-only)'}
+                  </span>
                   <strong>직접 확인</strong>
-                  <span>개인정보·비용·외부 전송, 기존 파일 변경, 영향이 불확실한 요청</span>
+                  <span>개인정보·비밀키 노출, 비용 발생, 외부 게시·추가 통신 권한, 영향이 불확실한 요청</span>
                   <strong>자동 차단</strong>
                   <span>보안 기능 해제, 외부 코드 즉시 실행 등 위협 징후</span>
                 </div>

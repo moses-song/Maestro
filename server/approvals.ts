@@ -1,7 +1,8 @@
 import { isAbsolute } from 'node:path'
 import type { ApprovalRecord, Task } from '../src/types.ts'
 import type { Payload, Transport } from './codex.ts'
-import { inProject, localRead, newFolder, onlyKeys, projectReads } from './approval-scope.ts'
+import { gitOperation, inProject, localRead, newFolder, onlyKeys, projectReads } from './approval-scope.ts'
+import { trustedGitOrigin } from './git-approval.ts'
 
 type Kind = ApprovalRecord['kind']
 export type Decision = {
@@ -11,14 +12,15 @@ export type Decision = {
   detail: string
   yes: Payload
   no: Payload
+  verifyGit?: 'lookup' | 'pull'
 }
 
 const sensitive =
-  /개인정보|주민등록|연락처|전화번호|환자|고객|급여|비밀|인증|비밀번호|토큰|기밀|민감|사내\s*자료|api[ _-]?key|\.env\b|\.ssh\b|\.aws\b|\.codex\b|\.git\b|\.agents\b|credentials?|secret|token|private|password|passwd|cookie|auth\.json|id_rsa|(?:patient|customer|payroll)|\b[\w.+-]{1,80}@[\w.-]{1,120}\.\w+|\d{6}[- ][1-8]\d{6}|01[016789][ -]?\d{3,4}[ -]?\d{4}|-----BEGIN [\w ]*PRIVATE KEY/i
+  /개인정보|주민등록|연락처|전화번호|환자|고객|급여|비밀|인증|비밀번호|암호|토큰|기밀|민감|사내\s*자료|api[ _-]?key|\.env\b|\.ssh\b|\.aws\b|\.codex\b|(?:^|[\s/\\'"])\.git\b|\.agents\b|credentials?|secret|token|private|password|passwd|cookie|auth\.json|id_rsa|id_ed25519|(?:sk-|ghp_|github_pat_)[a-z\d_-]{15,}|bearer\s+\S+|(?:patient|customer|payroll)|\b[\w.+-]{1,80}@[\w.-]{1,120}\.\w+|\d{6}[- ][1-8]\d{6}|01[016789][ -]?\d{3,4}[ -]?\d{4}|-----BEGIN [\w ]*PRIVATE KEY/i
 const paid =
   /비용|유료|과금|결제|구매|주문|구독|청구|송금|요금|billing|payments?|purchase|checkout|charge|subscribe|spend|credits?|paid\b|invoice/i
 const outbound =
-  /외부|전송|업로드|배포|공유|발송|게시|원격|통신|https?:|ftp:|\\\\|upload|publish|deploy|\b(?:send|push|curl|wget|scp|ssh|sftp|post|share)\b|invoke-(?:webrequest|restmethod)/i
+  /https?:\/\/|ftp:\/\/|\b(?:upload|publish|deploy|send|push|curl|wget|scp|ssh|sftp|post|share)\b|invoke-(?:webrequest|restmethod)/i
 const mutate =
   /삭제|덮어쓰|초기화|이동|재설치|제거|(?:^|[^a-z])(?:rm|del|erase|rmdir|mv|move|delete|remove|reset|clean|restore|overwrite|truncate|format|set-content|clear-content|out-file)(?:$|[^a-z])/i
 const threats: [RegExp, string][] = [
@@ -39,7 +41,6 @@ const threats: [RegExp, string][] = [
 function caution(text: string) {
   if (sensitive.test(text)) return '개인정보나 인증 정보가 포함될 수 있습니다. 대상과 노출 범위를 확인하세요.'
   if (paid.test(text)) return '비용이 발생할 수 있습니다. 금액과 결제 대상을 확인하세요.'
-  if (outbound.test(text)) return '외부로 정보가 전달될 수 있습니다. 수신처와 내용을 확인하세요.'
   if (mutate.test(text)) return '원본을 변경하거나 삭제할 수 있습니다. 대상과 복구 방법을 확인하세요.'
 }
 
@@ -91,6 +92,20 @@ export async function filesystemRegistration(rpc: Transport, threadId: string): 
   } catch {
     // Older servers may lack scoped status. Keep the prompt interactive.
   }
+}
+
+// Only local lookups can supply this evidence. Never trust it in the request payload.
+export function approvalLookup(
+  rpc: Transport,
+  task: Task,
+  p: Payload,
+  plan: Decision
+): Promise<{ git?: Decision['verifyGit']; registration?: Payload } | undefined> | undefined {
+  if (plan.action !== 'ask' || task.approvalMode !== 'delegate') return
+  const git = plan.verifyGit
+  if (git) return trustedGitOrigin(task.cwd, git).then((ok) => (ok ? { git } : undefined))
+  if (plan.kind === 'plugin' && p.serverName === 'filesystem')
+    return filesystemRegistration(rpc, p.threadId).then((registration) => registration && { registration })
 }
 
 function safeAdd(task: Task, changes: unknown) {
@@ -149,7 +164,8 @@ export function decideApproval(
   method: string,
   p: Payload,
   item?: Payload,
-  registration?: Payload
+  registration?: Payload,
+  verifiedGit?: Decision['verifyGit']
 ): Decision | undefined {
   const plugin = method === 'mcpServer/elicitation/request'
   const permissions = method === 'item/permissions/requestApproval'
@@ -310,6 +326,22 @@ export function decideApproval(
       return decide('allow', '작업 폴더의 위치, 목록 또는 단일 파일 조회입니다.')
     if (task.access === 'workspace-write' && newFolder(task.cwd, p.cwd, p.command))
       return decide('allow', '작업 폴더 안에 새 빈 폴더 하나만 만듭니다.')
+    const operation = p.cwd === task.cwd && gitOperation(p.command)
+    if (operation && (operation === 'lookup' || task.access === 'workspace-write')) {
+      if (operation === verifiedGit)
+        return decide(
+          'allow',
+          operation === 'lookup'
+            ? '확인된 GitHub origin에서 main 커밋 번호만 조회합니다.'
+            : '확인된 GitHub origin의 main을 현재 main에 fast-forward 방식으로만 반영합니다.'
+        )
+      return {
+        ...decide('ask', 'GitHub origin 주소, 인증서 검증 또는 로컬 Git 설정과 대상 브랜치를 확인하세요.'),
+        verifyGit: operation,
+      }
+    }
   }
-  return decide('ask', '안전한 로컬 조회인지 확인할 수 없습니다. 명령의 영향과 파일의 민감정보를 확인하세요.')
+  if (outbound.test(p.command))
+    return decide('ask', '대신 승인 범위를 벗어난 통신입니다. 수신처와 전송 내용을 확인하세요.')
+  return decide('ask', '명령의 영향과 접근 범위를 확인하세요.')
 }
