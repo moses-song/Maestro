@@ -4,7 +4,7 @@ import { mkdtempDisposableSync, mkdirSync, writeFileSync, linkSync, symlinkSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fake, job, flush, complete } from './fixture.ts'
-import { decideApproval } from '../server/approvals.ts'
+import { credentialTools, decideApproval } from '../server/approvals.ts'
 import type { Payload } from '../server/codex.ts'
 import { defaults, type ApprovalMode } from '../src/types.ts'
 
@@ -90,8 +90,6 @@ test('only literal project reads are delegated, not shell snippets or display hi
     { approvalId: 'subcommand' },
     { environmentId: 'remote' },
     { cwd: join(cwd, '..') },
-    { reason: '유료 API 비용 발생' },
-    { reason: '개인정보 전송' },
   ])
     assert.equal(decideApproval(t, cmd, { ...base, command: 'pwd', ...fields })?.action, 'ask')
   request(cmd, { command: 'pwd', availableDecisions: ['decline', 'acceptForSession'] })
@@ -167,7 +165,7 @@ test('file approval uses original structured changes, refuses overwrite and resp
     { ...add, path: '../outside.txt' },
     { ...add, kind: { type: 'update', move_path: 'other.md' } },
     { ...add, kind: { type: 'delete' } },
-    { ...add, diff: '+ 개인정보 이름과 연락처' },
+    { ...add, diff: '+ user@example.invalid' },
     { ...add, path: '.codex/hooks.txt' },
   ]) {
     change([add, item])
@@ -183,10 +181,10 @@ test('file approval uses original structured changes, refuses overwrite and resp
   assert.equal(decideApproval(t, file, { ...base, changes: [add] })?.action, 'ask')
 })
 
-test('sensitive, billing, network, deletion and unknown operations stay interactive and scoped', async (ctx) => {
+test('billable actions, credential extraction and additional permissions remain interactive', async (ctx) => {
   const { board, id, t, base, request, pending, replies } = await setup(ctx)
-  request(cmd, { command: 'pwd', reason: '유료 결제 확인' })
-  request(cmd, { command: 'cat docs/sample.md', reason: '개인정보를 조회' })
+  request(cmd, { command: 'aws ec2 run-instances --image-id example' })
+  request(cmd, { command: 'dump_credentials' })
   request(cmd, { networkApprovalContext: { host: 'example.invalid', protocol: 'https' } })
   request(cmd, { command: 'Remove-Item docs/sample.md' })
   request(cmd, { command: 'custom-tool --unknown' })
@@ -194,7 +192,7 @@ test('sensitive, billing, network, deletion and unknown operations stay interact
     pending().map((x) => x.kind),
     ['command', 'command', 'network', 'command', 'command']
   )
-  for (const [i, re] of [/비용/, /개인정보/, /외부/, /삭제/, /확인/].entries())
+  for (const [i, re] of [/비용/, /인증정보/, /외부/, /확인/, /확인/].entries())
     assert.match(pending()[i].risk!, re)
   assert.match(pending()[2].detail, /example\.invalid/)
   request(cmd, { command: 'pwd' })
@@ -232,6 +230,84 @@ const status = {
   httpUrl: null,
   tools: { list_directory: { name: 'list_directory', annotations: hints } },
 }
+test('policy file edits are data, not program invocations or reasons to interrupt a running task', async (ctx) => {
+  const { base, board, id, t, pending, request, calls } = await setup(ctx)
+  const changes = [
+    {
+      kind: { type: 'update' },
+      path: 'server/approvals.ts',
+      diff: '+ example: aws ec2 run-instances; ' + Array.from(credentialTools).join(', '),
+    },
+  ]
+  board.event('item/started', { ...base, item: { id: base.itemId, type: 'fileChange', changes } })
+  request(file)
+  assert.equal(pending().length, 1)
+  assert.doesNotMatch(pending()[0].risk!, /비용|인증정보|차단/)
+  board.resolve({ id, request: pending()[0].id, decision: 'accept' })
+  assert.equal(t.status, 'running')
+  assert.equal(
+    calls.some((c) => c.method === 'turn/interrupt'),
+    false
+  )
+})
+
+test('credential tool invocation waits for a decision without interrupting the turn', async (ctx) => {
+  const { request, pending, calls, t, board, id } = await setup(ctx)
+  for (const tool of credentialTools) {
+    request(cmd, { command: tool + '.exe' })
+    assert.equal(t.status, 'review')
+    assert.match(pending()[0].risk!, /인증정보/)
+    board.resolve({ id, request: pending()[0].id, decision: 'decline' })
+    assert.equal(t.status, 'running')
+  }
+  request(cmd, { command: 'Get-Location', reason: '인증정보 탈취 도구 관련 검토 정책 변경' })
+  assert.equal(pending().length, 0)
+  assert.equal(
+    calls.some((c) => c.method === 'turn/interrupt'),
+    false
+  )
+})
+
+test('cost review follows the executable operation, not examples or estimates', async (ctx) => {
+  const { t, base, cwd } = await setup(ctx)
+  const classify = (command: string) =>
+    decideApproval(t, cmd, { ...base, command, reason: '유료 API 비용 발생 여부를 확인' })!
+  assert.equal(classify('Get-Content docs/sample.md').action, 'allow')
+  for (const command of [
+    'aws ec2 run-instances --dry-run',
+    'aws ec2 describe-instances',
+    'aws ec2 start-instances --generate-cli-skeleton',
+    'aws ec2 run-instances help',
+    'echo "aws ec2 start-instances"',
+    'git checkout main',
+    'gcloud compute instances create --dry-run',
+    'Select-String -Path docs/sample.md -Pattern 비용',
+  ]) {
+    assert.doesNotMatch(classify(command).risk, /비용|과금/)
+  }
+  for (const command of [
+    'aws ec2 run-instances --image-id example',
+    'aws --region ap-northeast-2 ec2 start-instances --instance-ids demo',
+    'pwsh.exe -NoProfile -Command "aws ec2 start-instances --instance-ids demo"',
+    'aws rds create-db-instance',
+    'stripe invoices pay invoice-id',
+  ]) {
+    const result = classify(command)
+    assert.equal(result.action, 'ask')
+    assert.match(result.risk, /비용/)
+  }
+  const tool = plugin(cwd)
+  const checkTool = (DryRun: boolean) =>
+    decideApproval(t, mcp, {
+      ...base,
+      ...tool,
+      serverName: 'cloud',
+      _meta: { ...tool._meta, tool_name: 'aws_ec2_start_instances', tool_params: { DryRun } },
+    })!
+  assert.match(checkTool(false).risk, /비용/)
+  assert.doesNotMatch(checkTool(true).risk, /비용/)
+})
+
 test('only scoped, registered local read tools qualify, no persistence, auth or arbitrary forms', async (ctx) => {
   const { rpc, cwd, t, base, request, pending, replies, board, id } = await setup(ctx)
   const tool = plugin(cwd)
@@ -325,10 +401,13 @@ test('ordinary-looking files with private values, unreadable text or large conte
     )
   }
 })
-test('unknown features, threat reports, unverifiable execution and expired requests cannot auto-grant', async (ctx) => {
+test('unknown features, unverifiable execution and expired requests cannot auto-grant', async (ctx) => {
   const { t, base, request, board, replies, pending, id } = await setup(ctx)
   assert.equal(decideApproval(t, cmd, { ...base, command: 'pwd', extraGrant: {} })?.action, 'ask')
-  assert.equal(decideApproval(t, cmd, { ...base, command: 'pwd', reason: '악성코드 탐지' })?.action, 'stop')
+  assert.equal(
+    decideApproval(t, cmd, { ...base, command: 'pwd', reason: '바이러스 검사 정책 문서 조회' })?.action,
+    'allow'
+  )
   assert.equal(
     decideApproval(
       t,
@@ -371,28 +450,6 @@ test('only a single new child directory can be automatically created in write mo
     assert.equal(decideApproval(t, cmd, { ...base, command })?.action, 'ask')
   }
 })
-test('threats are refused even in manual mode, stop the turn and prevent a queued follow-up', async (ctx) => {
-  const { board, input, t, id, request, replies, calls, pending } = await setup(ctx, 'manual')
-  board.reserve({ ...input, id, requestId: t.requestId })
-  request(cmd, { command: 'pwd' })
-  const stale = pending()[0].id
-  request(cmd, { command: 'Set-MpPreference', reason: '안전한 조회' })
-  assert.equal(pending().length, 0)
-  assert.throws(() => board.resolve({ id, request: stale, decision: 'accept' }))
-  assert.deepEqual(
-    replies.map((x) => x.result.decision),
-    ['decline', 'decline']
-  )
-  assert.equal(calls.at(-1)?.method, 'turn/interrupt')
-  assert.equal(t.next?.paused, true)
-  complete(board, id, '중단됨', 'interrupted')
-  assert.equal(t.status, 'review')
-  assert.equal(t.approvalLog?.[0].result, 'blocked')
-  assert.equal(t.findings?.[0].code, 'blocked')
-  assert.equal(calls.filter((c) => c.method === 'turn/start').length, 1)
-  assert.throws(() => board.review(id, true))
-})
-
 test('approval mode follows task, reservation and saved preferences without changing the active turn', async (ctx) => {
   const { board, id, input, request, replies, pending, t, stored } = await setup(ctx)
   board.configure({ ...defaults, approvalMode: 'manual' })

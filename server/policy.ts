@@ -76,14 +76,21 @@ export function promptFor(input: Payload, models: Model[]): Prompt {
     attachments: files.length ? files : undefined,
   }
 }
+// Retire old findings without treating their questions as new requests.
+export const retiredRules: readonly string[] = ['ungrounded', 'privacy', 'impact']
+
 export function settingsFor(input: Payload): Settings {
-  const { parallel, review, skill, checks, memoryLimit, autoMemory, syncSeconds } = { ...defaults, ...input }
+  const { parallel, review, skill, memoryLimit, autoMemory, syncSeconds } = { ...defaults, ...input }
+  const saved: unknown = input.checks === undefined ? defaults.checks : input.checks
+  check(Array.isArray(saved), '검토 기준을 확인하세요.')
+  const migrated = saved.some((key) => retiredRules.includes(key))
+  const checks = saved
+    .map((key) => (key === 'impact' ? 'cost' : key))
+    .filter((key) => !retiredRules.includes(key))
+  if (migrated && !checks.length) checks.push(...ruleKeys)
   check(Number.isInteger(parallel) && parallel >= 1 && parallel <= 6, '동시 실행 수는 1~6개입니다.')
   check(['always', 'changes', 'rules'].includes(review) && typeof skill === 'boolean', '설정을 확인하세요.')
-  check(
-    Array.isArray(checks) && checks.length && checks.every((k) => ruleKeys.includes(k)),
-    '검토 기준을 하나 이상 선택하세요.'
-  )
+  check(checks.length && checks.every((k) => ruleKeys.includes(k)), '검토 기준을 하나 이상 선택하세요.')
   check(
     Number.isInteger(memoryLimit) &&
       memoryLimit >= 70 &&
@@ -104,7 +111,7 @@ export function settingsFor(input: Payload): Settings {
     memoryLimit,
     autoMemory,
     syncSeconds,
-    policyVersion: 2,
+    policyVersion: defaults.policyVersion,
   }
 }
 export function overlaps(a: string, b: string) {

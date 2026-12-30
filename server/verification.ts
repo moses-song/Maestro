@@ -184,12 +184,28 @@ export function verificationFor(
   raw: unknown,
   before: boolean,
   plan: Verification[],
-  checks: CommandEvidence[] = []
+  checks: CommandEvidence[] = [],
+  expandedScope = false
 ): Verification[] {
-  check(Array.isArray(raw) && raw.length <= 12, '필수 검증 목록을 확인할 수 없습니다.')
+  const input = !before && raw == null ? [] : raw
+  check(Array.isArray(input) && input.length <= 12, '필수 검증 목록을 확인할 수 없습니다.')
   const rows: Verification[] = []
   const key = (s: string) => s.replace(/\s+/g, ' ').trim()
-  for (const row of raw) {
+  // Omitted and inconclusive checks use the same resolution path, including local Git evidence.
+  const candidates = input.slice()
+  if (!before) {
+    for (const required of plan) {
+      if (
+        !input.some(
+          (row) => typeof row?.criterion === 'string' && key(row.criterion) === key(required.criterion)
+        )
+      )
+        candidates.push({ ...required, state: 'unverified', evidence: '' })
+    }
+    if (!candidates.length)
+      candidates.push({ criterion: '요청한 핵심 결과', state: 'unverified', evidence: '' })
+  }
+  for (const row of candidates) {
     check(
       row &&
         typeof row.criterion === 'string' &&
@@ -200,31 +216,24 @@ export function verificationFor(
       '필수 검증 항목이 불완전합니다.'
     )
     const criterion = row.criterion.trim()
+    const required = plan.find((r) => key(r.criterion) === key(criterion))
+    if (!before && plan.length && !required && !expandedScope) continue
     check(!rows.some((r) => key(r.criterion) === key(criterion)), '필수 검증 항목이 중복되었습니다.')
     const evidence = row.evidence.trim().slice(0, 800)
-    const required = plan.find((r) => key(r.criterion) === key(criterion))
     const proof = required?.proof || row.proof || 'general'
     check(['general', 'pull', 'merge', 'release', 'ci'].includes(proof), '알 수 없는 검증 근거 유형입니다.')
     const target = typeof row.target === 'string' ? row.target.trim().slice(0, 60) : ''
     const details = proof === 'general' ? {} : { proof, target: required?.target || target }
     if (before) rows.push({ criterion, state: 'planned', evidence: '', ...details })
-    else if (proof === 'pull' && (row.state === 'passed' || row.state === 'unverified'))
-      rows.push({ criterion, ...details, ...pullVerdict(checks, details.target) })
-    else if (proof === 'merge' && row.state === 'unverified') {
-      const proofText = verifyOperation('merge', details.target || '', checks)
-      rows.push(
-        proofText
-          ? { criterion, state: 'passed', evidence: proofText, ...details }
-          : {
-              criterion,
-              state: 'unverified',
-              evidence: evidence || '검토 요약에서 병합과 원격 반영을 확인할 수 없습니다.',
-              ...details,
-            }
-      )
-    } else if (!evidence || row.state === 'planned')
-      rows.push({ criterion, state: 'unverified', evidence: '검토 응답에서 판정 근거를 확인할 수 없습니다.' })
-    else if (proof !== 'general' && row.state === 'passed') {
+    else if (row.state === 'failed' || row.state === 'missing')
+      rows.push({
+        criterion,
+        state: row.state,
+        evidence: evidence || '검토자가 세부 내용을 남기지 않았습니다.',
+        ...details,
+      })
+    else if (proof === 'pull') rows.push({ criterion, ...details, ...pullVerdict(checks, details.target) })
+    else if (proof !== 'general') {
       const observed = verifyOperation(proof, required?.target || target, checks)
       const reason =
         proof === 'merge'
@@ -234,7 +243,12 @@ export function verificationFor(
             : '해당 GitHub Actions 실행 성공'
       rows.push(
         observed
-          ? { criterion, state: 'passed', evidence: observed + ' · ' + evidence, ...details }
+          ? {
+              criterion,
+              state: 'passed',
+              evidence: [observed, row.state === 'passed' && evidence].filter(Boolean).join(' · '),
+              ...details,
+            }
           : {
               criterion,
               state: 'unverified',
@@ -242,22 +256,13 @@ export function verificationFor(
               ...details,
             }
       )
-    } else rows.push({ criterion, state: row.state, evidence, ...details })
-  }
-  if (!before) {
-    for (const { criterion } of plan) {
-      if (!rows.some((r) => key(r.criterion) === key(criterion)))
-        rows.push({
-          criterion,
-          state: 'unverified',
-          evidence: '검토 응답에 이 필수 항목의 판정이 빠졌습니다.',
-        })
-    }
-    if (!rows.length)
+    } else if (row.state === 'passed' && evidence) rows.push({ criterion, state: 'passed', evidence })
+    else
       rows.push({
-        criterion: '요청한 결과 확인',
+        criterion,
         state: 'unverified',
-        evidence: '검토자가 확인 내역을 남기지 않았습니다.',
+        evidence:
+          (row.state === 'unverified' && evidence) || '요청한 결과의 완료 여부를 확인하지 못했습니다.',
       })
   }
   return rows

@@ -82,7 +82,7 @@ export function writeReport(t: Task) {
     ...(w.verification?.length
       ? [
           '',
-          '## 필수 검증',
+          '## 핵심 결과 검증',
           '',
           ...w.verification.map(
             (row) =>
@@ -102,11 +102,7 @@ export function writeReport(t: Task) {
           '## 확인한 항목',
           '',
           ...t.findings.map(
-            (f) =>
-              '- ' +
-              f.detail +
-              (f.skipped ? '\n  - 사용자가 근거 확인 없이 넘어감' : '') +
-              (f.excerpt ? '\n  - 답변 ' + f.line + '행 인용 ' + JSON.stringify(f.excerpt) : '')
+            (f) => '- ' + f.detail + (f.skipped ? '\n  - 사용자가 근거 확인 없이 넘어감' : '')
           ),
         ]
       : []),

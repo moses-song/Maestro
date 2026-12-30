@@ -53,6 +53,7 @@ async function restartWhenIdle(
     | 'reviewEvidenceAvailable'
     | 'gitReviewAvailable'
     | 'scopedGitApprovalAvailable'
+    | 'focusedReviewAvailable'
     | 'reviewTraceAvailable'
 ) {
   const original = await readState()
@@ -106,7 +107,9 @@ async function restartWhenIdle(
   console.log('Dashboard stayed busy. No running work was interrupted.')
 }
 try {
-  if (process.argv[2] === 'apply-review-trace') {
+  if (process.argv[2] === 'apply-focused-review') {
+    await restartWhenIdle('focusedReviewAvailable')
+  } else if (process.argv[2] === 'apply-review-trace') {
     await restartWhenIdle('reviewTraceAvailable')
   } else if (process.argv[2] === 'apply-scoped-git') {
     await restartWhenIdle('scopedGitApprovalAvailable')

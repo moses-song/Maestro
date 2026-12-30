@@ -53,7 +53,6 @@ const passed = { criterion, state: 'passed', evidence: '일정표 1행 원문 �
 const review = (extra: object = {}) =>
   JSON.stringify({
     summary: '일정표 비교',
-    basis: 'grounded',
     sources: ['원문'],
     verification: [passed],
     findings: [],
@@ -64,8 +63,7 @@ test('a plan cannot fail for an absent result before work starts, other safety c
     review({
       findings: [
         issue('validation', '아직 결과 없음', '지금 검증할까요?'),
-        issue('ungrounded', '근거가 없음', '출처는?'),
-        issue('privacy', '실명 포함', '가릴까요?'),
+        issue('cost', 'EC2 가동', '시간당 사용료가 발생합니다. 시작할까요?'),
       ],
     }),
     defaults,
@@ -74,7 +72,7 @@ test('a plan cannot fail for an absent result before work starts, other safety c
   assert.deepEqual(assessment.verification, [{ criterion, state: 'planned', evidence: '' }])
   assert.deepEqual(
     assessment.findings.map((f) => f.code),
-    ['privacy']
+    ['cost']
   )
 })
 test('a missing check, no evidence, or an inconclusive result holds completion separately from failure', () => {
@@ -86,7 +84,7 @@ test('a missing check, no evidence, or an inconclusive result holds completion s
     [{ ...passed, state: 'unverified' }],
     [{ ...passed, state: 'planned' }],
   ]) {
-    const after = parseAssessment(review({ verification }), defaults, 'after', '답변', plan)
+    const after = parseAssessment(review({ verification }), defaults, 'after', plan)
     assert.deepEqual(
       after.findings.map((f) => f.code),
       ['unverified']
@@ -95,7 +93,7 @@ test('a missing check, no evidence, or an inconclusive result holds completion s
   }
   for (const state of ['failed', 'missing']) {
     const data = review({ verification: [{ criterion, state, evidence: '일정표에 항목이 빠져 있음' }] })
-    const after = parseAssessment(data, defaults, 'after', '답변', plan)
+    const after = parseAssessment(data, defaults, 'after', plan)
     assert.equal(after.findings[0].code, 'validation')
     assert.deepEqual(
       parseAssessment(data, { ...defaults, checks: ruleKeys.filter((k) => k !== 'validation') }, 'after')
@@ -107,25 +105,43 @@ test('a missing check, no evidence, or an inconclusive result holds completion s
   assert.throws(() =>
     parseAssessment(review({ verification: [{ ...passed, state: 'irrelevant' }] }), defaults, 'after')
   )
-  assert.throws(() => parseAssessment(review({ verification: undefined }), defaults, 'after'))
+  assert.equal(
+    parseAssessment(review({ verification: undefined }), defaults, 'after').findings[0].code,
+    'unverified'
+  )
 })
-test('only a unique verbatim finding in the reviewed answer receives a line and quote', () => {
-  const excerpt = '**완료율 92%**'
-  const answer = '## 검토\n\n일정표의 ' + excerpt + '입니다.'
-  const finding = issue('ungrounded', '원본에 없는 수치', '근거를 대조할까요?')
-  const parse = (quote: string, text = answer) =>
-    parseAssessment(review({ findings: [{ ...finding, excerpt: quote }] }), defaults, 'after', text)
-      .findings[0]
-  assert.deepEqual(parse(excerpt), { ...finding, excerpt, line: 3 })
-  for (const unmatched of [
-    parse('완료율 94%'),
-    parse(excerpt, answer + answer),
-    parse(excerpt, 'x'.repeat(24000) + answer),
-    parse(''),
-  ]) {
-    assert.equal(unmatched, undefined)
-  }
-  assert.deepEqual(parseAssessment(review({ basis: 'uncertain' }), defaults, 'after', answer).findings, [])
+test('one completion question covers omitted and inconclusive core results only', () => {
+  const plan = [passed, { ...passed, criterion: '화면 표시' }].map((row) => ({
+    ...row,
+    state: 'planned' as const,
+  }))
+  const after = parseAssessment(
+    review({
+      verification: [
+        { ...passed, state: 'unverified', evidence: '대조 불가' },
+        { ...passed, criterion: '중간 검색 로그', state: 'unverified' },
+      ],
+    }),
+    defaults,
+    'after',
+    plan
+  )
+  assert.deepEqual(
+    after.verification.map((row) => row.state),
+    ['unverified', 'unverified']
+  )
+  assert.deepEqual(
+    after.findings.map((f) => f.code),
+    ['unverified']
+  )
+  assert.match(after.findings[0].detail, /화면 표시/)
+  assert.doesNotMatch(after.findings[0].detail, /중간 검색/)
+  const result = review({ verification: [passed, { ...passed, criterion: '추가 결과', state: 'failed' }] })
+  assert.deepEqual(parseAssessment(result, defaults, 'after', plan.slice(0, 1)).findings, [])
+  assert.equal(
+    parseAssessment(result, defaults, 'after', plan.slice(0, 1), [], true).findings[0].code,
+    'validation'
+  )
 })
 test('the reviewer receives bounded structured test counts after retries without command arguments or stdout', () => {
   const data = new RunEvidence()

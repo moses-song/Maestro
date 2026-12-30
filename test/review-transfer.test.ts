@@ -42,11 +42,10 @@ function assess(
   const raw = JSON.stringify({
     summary: '확인 완료',
     sources: ['실행 기록'],
-    basis: 'grounded',
     verification: [{ criterion: '배포 확인', proof, target, state: 'passed', evidence: '담당자 보고' }],
     findings: [],
   })
-  return parseAssessment(raw, defaults, 'after', '완료', plan, checks)
+  return parseAssessment(raw, defaults, 'after', plan, checks)
 }
 
 test('a long execution retains independent merge, remote, CI, release and test observations without raw output', () => {

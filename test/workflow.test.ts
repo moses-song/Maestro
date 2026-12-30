@@ -24,7 +24,6 @@ const clear = JSON.stringify({
   summary: '근거 확인 완료',
   verification: [{ criterion: '원문 확인', state: 'passed', evidence: '원문 첫 문단 대조' }],
   sources: ['원문 첫 문단'],
-  basis: 'grounded',
   findings: [],
 })
 function workspace(ctx: TestContext) {
@@ -72,7 +71,7 @@ test('new tasks default to folder editing while saved and explicitly read-only t
   assert.equal(restarted.board.get('import').managed, false)
   await flush()
 })
-test('exact-copy requests compare linked text outputs locally without forwarding their contents', async (ctx) => {
+test('linked text outputs stay local and no longer create separate claim findings', async (ctx) => {
   const prompts: string[] = []
   const { board, cwd } = await fixture(ctx, {
     inspect: async (_, __, prompt) => {
@@ -104,10 +103,8 @@ test('exact-copy requests compare linked text outputs locally without forwarding
   assert.equal(board.live(id).messages.find((m) => m.id === 'localOnlyItem')?.step, 1)
   complete(board, id, '[결과](<result.md>)')
   await flush()
-  assert.equal(t.status, 'review')
-  assert.equal(t.findings?.length, 1)
-  assert.equal(t.findings?.[0].code, 'ungrounded')
-  assert.match(t.findings![0].detail, /result\.md 2행.*첨부 1번 1행/)
+  assert.equal(t.status, 'done')
+  assert.deepEqual(t.findings, [])
   assert.doesNotMatch(JSON.stringify(prompts), /PRIVATE_BODY|81만|localOnlyItem/)
   assert.equal(board.snapshot().tasks.find((task) => task.id === id)?.stepRefs, undefined)
 })
@@ -261,34 +258,21 @@ test('interrupted work or a service restart leaves the follow-up parked for the 
   assert.equal(calls.filter((c) => c.method === 'turn/start').length, 1)
 })
 
-test('four requested risks and recommended risks obey the configured checks; bad decisions fail closed', () => {
-  for (const code of ruleKeys) {
+test('enabled questions apply before execution and cost questions are not repeated afterwards', () => {
+  for (const code of ruleKeys.filter((code) => code !== 'validation')) {
     const raw = JSON.stringify({
       ...JSON.parse(clear),
-      findings: [
-        {
-          ...issue(code, '자료 확인', '무엇을 선택할까요?', ['A', 'B']),
-          excerpt: '매출 1억 원',
-          subject: 'claim',
-        },
-      ],
+      findings: [issue(code, '자료 확인', '무엇을 선택할까요?', ['A', 'B'])],
     })
-    const [result] = parseAssessment(raw, defaults, 'after', '매출 1억 원').findings
+    const [result] = parseAssessment(raw, defaults, 'before').findings
+    if (code === 'cost') assert.deepEqual(parseAssessment(raw, defaults, 'after').findings, [])
     assert.equal(result.code, code)
     if (code === 'alternatives') assert.ok(result.options.includes('모든 방향 검토'))
     assert.equal(
-      parseAssessment(raw, { ...defaults, checks: ruleKeys.filter((k) => k !== code) }, 'after').findings
+      parseAssessment(raw, { ...defaults, checks: ruleKeys.filter((k) => k !== code) }, 'before').findings
         .length,
       0
     )
-  }
-  for (const basis of ['generated', 'uncertain', 'grounded']) {
-    const result = parseAssessment(
-      JSON.stringify({ ...JSON.parse(clear), basis, sources: [] }),
-      defaults,
-      'after'
-    )
-    assert.deepEqual(result.findings, [])
   }
   assert.throws(() => parseAssessment('{}', defaults, 'after'))
   assert.throws(() => parseAssessment('완료', defaults, 'before'))
@@ -341,15 +325,39 @@ test('planned checks reach the worker and reviewer, resolved retries pass and th
   assert.equal(task.status, 'done')
   assert.match(readFileSync(task.reports![0].path, 'utf8'), /다시 실행해 4개 통과/)
 })
-test('missing verification holds dependent work and quoted claims stay in the reviewed report', async (ctx) => {
+test('only unresolved outcomes trigger review after an optional denial or clipped response', async (ctx) => {
+  let clipped = false
+  const { board, cwd } = await fixture(ctx, {
+    inspect: async (_, __, prompt) => {
+      clipped = JSON.parse(prompt.split('\n').at(-1)!).answerTruncated
+      return clear
+    },
+  })
+  const id = board.enqueue({ ...job, cwd })
+  await flush()
+  const t = board.get(id)
+  board.request(1, 'item/commandExecution/requestApproval', {
+    threadId: t.threadId,
+    turnId: t.lastTurn,
+    itemId: 'optional',
+    command: 'optional-tool',
+    cwd,
+  })
+  board.resolve({ id, request: board.live(id).approvals[0].id, decision: 'decline' })
+  complete(board, id, '원문 확인 완료\n' + 'x'.repeat(24000))
+  await flush()
+  assert.ok(clipped)
+  assert.equal(t.approvalLog?.[0].result, 'declined')
+  assert.equal(t.status, 'done')
+  assert.deepEqual(t.findings, [])
+})
+
+test('missing verification holds dependent work until reviewed', async (ctx) => {
   const { board, cwd } = await fixture(ctx, {
     inspect: async () =>
       JSON.stringify({
         ...JSON.parse(clear),
         verification: [],
-        findings: [
-          { ...issue('ungrounded', '예산 출처 누락', '예산은 어디서 확인하나요?'), excerpt: '예산 20만 원' },
-        ],
       }),
   })
   const id = board.enqueue({ ...job, cwd })
@@ -360,10 +368,12 @@ test('missing verification holds dependent work and quoted claims stay in the re
   const task = board.get(id)
   assert.equal(task.status, 'review')
   assert.equal(board.get(next).status, 'waiting')
-  assert.equal(task.findings?.[0].line, 2)
-  assert.equal(task.findings?.[1].code, 'unverified')
+  assert.deepEqual(
+    task.findings?.map((f) => f.code),
+    ['unverified']
+  )
   await board.review(id, true)
-  assert.match(readFileSync(task.reports![0].path, 'utf8'), /답변 2행 인용 "예산 20만 원"/)
+  assert.match(readFileSync(task.reports![0].path, 'utf8'), /완료 확인 필요/)
   await flush()
   assert.equal(board.get(next).status, 'running')
 })
@@ -389,13 +399,14 @@ test('evidence gaps can be skipped without another run and stay marked in the re
   await assert.rejects(async () =>
     board.skipFinding({ id, index: 0, detail: '다른 항목', requestId: task.requestId })
   )
+  assert.equal(task.findings?.length, 1)
+  assert.match(task.findings![0].detail, /코드 근거/)
+  assert.match(task.findings![0].detail, /원문 근거/)
   await skip(0)
-  assert.equal(task.status, 'review')
-  await skip(1)
   assert.equal(task.status, 'done')
   assert.equal(task.work?.verification?.[0].state, 'unverified')
   assert.equal(calls.filter((c) => c.method === 'turn/start').length, 1)
-  assert.equal(readFileSync(task.reports![0].path, 'utf8').match(/근거 확인 없이 넘어감/g)?.length, 2)
+  assert.equal(readFileSync(task.reports![0].path, 'utf8').match(/근거 확인 없이 넘어감/g)?.length, 1)
 })
 test('failed verification cannot be skipped as an evidence gap', async (ctx) => {
   const { board, cwd } = await fixture(ctx, {

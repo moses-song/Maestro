@@ -324,9 +324,8 @@ export function CreateForm({
               {state.approvalPolicyAvailable && options.agent !== 'claude' && (
                 <p className="explain">
                   {(options.approvalMode ?? state.settings.approvalMode) === 'delegate'
-                    ? 'Codex 추가 요청 중 확인된 조회와 새 폴더·텍스트 문서 생성만 대신 승인합니다. 비용·개인정보·외부 전송은 직접 확인합니다.'
-                    : 'Codex가 보내는 추가 승인 요청을 직접 검토합니다.'}{' '}
-                  PC 위협 징후는 차단합니다.
+                    ? '확인된 조회와 새 폴더·문서 생성 등은 대신 승인합니다. 과금 작업과 인증정보 탈취 의심 동작은 실행 전에 묻습니다.'
+                    : 'Codex가 보내는 추가 승인 요청을 직접 검토합니다.'}
                 </p>
               )}
             </div>
