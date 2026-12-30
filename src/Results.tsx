@@ -253,8 +253,8 @@ export function Findings({
             {packet.approvals.length}건
           </summary>
           <p>
-            Maestro가 작업 기록에서 선별해 {t.work?.checkedBy || '검토 담당'}에게 전달한 요약입니다. 원본
-            명령과 출력은 실행 기록에서 확인하세요.
+            이번 업무의 실행 기록입니다. 파일 검증에는 생성·수정된 파일의 전후 내용과 업무 지시를 사용합니다.
+            실행 요약과 권한 응답은 참고용입니다.
           </p>
           <ul>
             {evidence.map((line, i) => (

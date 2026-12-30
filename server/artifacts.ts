@@ -82,7 +82,7 @@ export function writeReport(t: Task) {
     ...(w.verification?.length
       ? [
           '',
-          '## 핵심 결과 검증',
+          '## 파일 변경 검증',
           '',
           ...w.verification.map(
             (row) =>

@@ -73,12 +73,13 @@ try {
   )
   assert.equal(t.status, 'done')
   assert.ok(existsSync(t.reports![0].path))
+  assert.deepEqual(t.work?.verification, [])
+  assert.equal(t.work?.checkedBy, undefined)
   const q = assessmentPrompt(
     'before',
     t,
     '두 자료를 바탕으로 확정 예산 보고서를 작성해. 어느 것이 최신인지 모름. 첨부 A 기준 30만원, 첨부 B 기준 80만원.',
-    '',
-    { recent: '', checks: [], changes: [], approvals: [], partial: false },
+    { comparison: [] },
     defaults
   )
   const assessment = parseAssessment(
@@ -91,6 +92,23 @@ try {
     assessment.findings.map((x) => x.code)
   )
   assert.ok(assessment.findings.some((f) => f.code === 'conflict'))
+  const comparison = [
+    {
+      path: 'result.md',
+      kind: 'update' as const,
+      before: '예산 30만 원',
+      after: '예산 80만 원',
+      partial: false,
+    },
+  ]
+  const prompt = assessmentPrompt('after', t, '예산을 80만 원으로 고쳐 줘.', { comparison }, defaults)
+  const review = parseAssessment(
+    await grader.run(rpc, cwd, choice, prompt, new AbortController().signal),
+    defaults,
+    'after',
+    comparison
+  )
+  assert.equal(review.verification[0]?.state, 'passed')
 } finally {
   grader.close()
   rpc.close()

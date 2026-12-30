@@ -20,12 +20,32 @@ import { SignIn, emptyAccounts, authLink } from '../server/accounts.ts'
 import { pressure } from '../server/memory.ts'
 import { claudeArgs, commandResult } from '../server/claude.ts'
 
-const clear = JSON.stringify({
-  summary: '근거 확인 완료',
-  verification: [{ criterion: '원문 확인', state: 'passed', evidence: '원문 첫 문단 대조' }],
-  sources: ['원문 첫 문단'],
-  findings: [],
-})
+const clear = JSON.stringify({ summary: '확인', verification: [], sources: [], findings: [] })
+function fileVerdict(prompt: string, state = 'passed') {
+  const packet = JSON.parse(prompt.split('\n').at(-1)!)
+  return JSON.stringify({
+    ...JSON.parse(clear),
+    verification: packet.comparison.map(({ path }: { path: string }) => ({
+      path,
+      state,
+      evidence: '파일에서 지정한 값 확인',
+    })),
+  })
+}
+function changed(board: Board, id: string, cwd: string, path = 'result.md', text = '새 내용') {
+  const task = board.get(id)
+  writeFileSync(join(cwd, path), text)
+  board.event('item/completed', {
+    threadId: task.threadId,
+    turnId: task.lastTurn,
+    item: {
+      id: 'edit-' + path,
+      type: 'fileChange',
+      status: 'completed',
+      changes: [{ path, kind: { type: 'add' }, diff: '+' + text }],
+    },
+  })
+}
 function workspace(ctx: TestContext) {
   const temp = mkdtempDisposableSync(join(tmpdir(), 'maestro-tests-'))
   const cwd = realpathSync.native(temp.path)
@@ -71,12 +91,12 @@ test('new tasks default to folder editing while saved and explicitly read-only t
   assert.equal(restarted.board.get('import').managed, false)
   await flush()
 })
-test('linked text outputs stay local and no longer create separate claim findings', async (ctx) => {
+test('reviewer compares new content with attachments but raw code stays out of evidence and reports', async (ctx) => {
   const prompts: string[] = []
   const { board, cwd } = await fixture(ctx, {
     inspect: async (_, __, prompt) => {
       prompts.push(prompt)
-      return clear
+      return fileVerdict(prompt, 'failed')
     },
   })
   const id = board.enqueue({
@@ -103,9 +123,19 @@ test('linked text outputs stay local and no longer create separate claim finding
   assert.equal(board.live(id).messages.find((m) => m.id === 'localOnlyItem')?.step, 1)
   complete(board, id, '[결과](<result.md>)')
   await flush()
-  assert.equal(t.status, 'done')
-  assert.deepEqual(t.findings, [])
-  assert.doesNotMatch(JSON.stringify(prompts), /PRIVATE_BODY|81만|localOnlyItem/)
+  assert.equal(t.status, 'review')
+  assert.equal(t.findings?.[0].code, 'validation')
+  const data = JSON.parse(prompts[1].split('\n').at(-1)!)
+  assert.match(data.request, /32만/)
+  assert.equal(data.comparison.length, 1)
+  assert.equal(data.comparison[0].before, null)
+  assert.equal(data.comparison[0].after, text)
+  assert.doesNotMatch(prompts[1], /localOnlyItem/)
+  board.review(id, true)
+  assert.doesNotMatch(
+    JSON.stringify(t.work?.reviewEvidence) + readFileSync(t.reports![0].path, 'utf8'),
+    /PRIVATE_BODY|81만/
+  )
   assert.equal(board.snapshot().tasks.find((task) => task.id === id)?.stepRefs, undefined)
 })
 
@@ -277,32 +307,35 @@ test('enabled questions apply before execution and cost questions are not repeat
   assert.throws(() => parseAssessment('{}', defaults, 'after'))
   assert.throws(() => parseAssessment('완료', defaults, 'before'))
 })
-test('planned checks reach the worker and reviewer, resolved retries pass and the report retains evidence', async (ctx) => {
-  const criterion = '요청한 표의 회귀 테스트'
+test('review compares files to the initial request and steering, not execution or test statistics', async (ctx) => {
   const prompts: string[] = []
   const { board, cwd, calls } = await fixture(ctx, {
     inspect: async (_, __, prompt) => {
       prompts.push(prompt)
-      return JSON.stringify({
-        ...JSON.parse(clear),
-        verification: [
-          {
-            criterion,
-            state: prompts.length === 1 ? 'planned' : 'passed',
-            evidence: prompts.length === 1 ? '' : '다시 실행해 4개 통과',
-          },
-        ],
-      })
+      return fileVerdict(prompt)
     },
   })
+  writeFileSync(join(cwd, 'README.md'), '프로젝트 표기 원칙')
+  writeFileSync(join(cwd, 'data.ts'), 'const initial=1')
   const id = board.enqueue({ ...job, cwd, access: 'workspace-write' })
   await flush()
   const task = board.get(id)
-  assert.equal(board.snapshot().tasks.find((t) => t.id === id)?.work?.verification?.[0].state, 'planned')
-  assert.match(
+  assert.equal(task.work?.verification, undefined)
+  assert.deepEqual(JSON.parse(prompts[0].split('\n').at(-1)!).comparison, [])
+  assert.doesNotMatch(
     calls.find((c) => c.method === 'thread/start')!.params.developerInstructions,
-    /요청한 표의 회귀 테스트/
+    /이번 요청의 필수 확인 항목/
   )
+  await board.steer(id, '값을 2로 바꿔 줘')
+  const base = { threadId: task.threadId, turnId: task.lastTurn }
+  const item = {
+    type: 'fileChange',
+    id: 'edit',
+    changes: [{ kind: { type: 'update' }, path: 'data.ts', diff: '-const initial=1\n+const initial=2' }],
+  }
+  board.event('item/started', { ...base, item })
+  writeFileSync(join(cwd, 'data.ts'), 'const initial=2')
+  board.event('item/completed', { ...base, item: { ...item, status: 'completed' } })
   for (const exitCode of [1, 0])
     board.event('item/completed', {
       threadId: task.threadId,
@@ -319,19 +352,23 @@ test('planned checks reach the worker and reviewer, resolved retries pass and th
   complete(board, id, '회귀 테스트 4개 통과')
   await flush()
   const data = JSON.parse(prompts[1].split('\n').at(-1)!)
-  assert.deepEqual(data.requiredChecks, [criterion])
-  assert.deepEqual(data.reviewRules, ruleKeys.map(ruleTitle))
-  assert.doesNotMatch(prompts[1], /Maestro 검토 요약에 해당 값이 없어 미확인/)
-  assert.deepEqual(data.activity.checks[1].counts, ['pass 4', 'fail 0'])
-  assert.doesNotMatch(prompts[1], /PRIVATE_RAW/)
+  assert.equal(data.request, job.text + '\n추가 지시 · 값을 2로 바꿔 줘')
+  assert.deepEqual(data.reviewRules, [ruleTitle('validation')])
+  assert.equal(data.comparison[0].before, 'const initial=1')
+  assert.equal(data.comparison[0].after, 'const initial=2')
+  assert.equal(data.projectContext, '프로젝트 표기 원칙')
+  assert.equal(data.requiredChecks, undefined)
+  assert.equal(data.activity, undefined)
+  assert.deepEqual(task.work?.reviewEvidence?.checks[1].counts, ['pass 4', 'fail 0'])
+  assert.doesNotMatch(prompts[1], /PRIVATE_RAW|회귀 테스트 4개 통과/)
   assert.equal(task.status, 'done')
-  assert.match(readFileSync(task.reports![0].path, 'utf8'), /다시 실행해 4개 통과/)
+  assert.match(readFileSync(task.reports![0].path, 'utf8'), /수정 · data.ts/)
 })
-test('only unresolved outcomes trigger review after an optional denial or clipped response', async (ctx) => {
-  let clipped = false
+test('read-only answer skips the reviewer even with an optional denial or a very long response', async (ctx) => {
+  let count = 0
   const { board, cwd } = await fixture(ctx, {
-    inspect: async (_, __, prompt) => {
-      clipped = JSON.parse(prompt.split('\n').at(-1)!).answerTruncated
+    inspect: async () => {
+      count++
       return clear
     },
   })
@@ -348,7 +385,7 @@ test('only unresolved outcomes trigger review after an optional denial or clippe
   board.resolve({ id, request: board.live(id).approvals[0].id, decision: 'decline' })
   complete(board, id, '원문 확인 완료\n' + 'x'.repeat(24000))
   await flush()
-  assert.ok(clipped)
+  assert.equal(count, 0)
   assert.equal(t.approvalLog?.[0].result, 'declined')
   assert.equal(t.status, 'done')
   assert.deepEqual(t.findings, [])
@@ -362,9 +399,10 @@ test('missing verification holds dependent work until reviewed', async (ctx) => 
         verification: [],
       }),
   })
-  const id = board.enqueue({ ...job, cwd })
+  const id = board.enqueue({ ...job, cwd, access: 'workspace-write' })
   const next = board.enqueue({ ...job, cwd, after: id })
   await flush()
+  changed(board, id, cwd)
   complete(board, id, '결과\n예산 20만 원')
   await flush()
   const task = board.get(id)
@@ -375,7 +413,7 @@ test('missing verification holds dependent work until reviewed', async (ctx) => 
     ['unverified']
   )
   await board.review(id, true)
-  assert.match(readFileSync(task.reports![0].path, 'utf8'), /완료 확인 필요/)
+  assert.match(readFileSync(task.reports![0].path, 'utf8'), /비교 확인 필요/)
   await flush()
   assert.equal(board.get(next).status, 'running')
 })
@@ -386,13 +424,15 @@ test('evidence gaps can be skipped without another run and stay marked in the re
       JSON.stringify({
         ...JSON.parse(clear),
         verification: [
-          { criterion: '코드 근거', state: 'unverified', evidence: '인용 없음' },
-          { criterion: '원문 근거', state: 'unverified', evidence: '대조 기록 없음' },
+          { path: 'code.ts', state: 'unverified', evidence: '변경 전 설명 부족' },
+          { path: 'text.md', state: 'unverified', evidence: '변경 후 일부 가림' },
         ],
       }),
   })
-  const id = board.enqueue({ ...job, cwd })
+  const id = board.enqueue({ ...job, cwd, access: 'workspace-write' })
   await flush()
+  changed(board, id, cwd, 'code.ts')
+  changed(board, id, cwd, 'text.md')
   complete(board, id, '결과')
   await flush()
   const task = board.get(id)
@@ -402,8 +442,8 @@ test('evidence gaps can be skipped without another run and stay marked in the re
     board.skipFinding({ id, index: 0, detail: '다른 항목', requestId: task.requestId })
   )
   assert.equal(task.findings?.length, 1)
-  assert.match(task.findings![0].detail, /코드 근거/)
-  assert.match(task.findings![0].detail, /원문 근거/)
+  assert.match(task.findings![0].detail, /code.ts/)
+  assert.match(task.findings![0].detail, /text.md/)
   await skip(0)
   assert.equal(task.status, 'done')
   assert.equal(task.work?.verification?.[0].state, 'unverified')
@@ -415,11 +455,12 @@ test('failed verification cannot be skipped as an evidence gap', async (ctx) => 
     inspect: async () =>
       JSON.stringify({
         ...JSON.parse(clear),
-        verification: [{ criterion: '테스트', state: 'failed', evidence: '1개 실패' }],
+        verification: [{ path: 'result.md', state: 'failed', evidence: '요청한 값과 다름' }],
       }),
   })
-  const id = board.enqueue({ ...job, cwd })
+  const id = board.enqueue({ ...job, cwd, access: 'workspace-write' })
   await flush()
+  changed(board, id, cwd)
   complete(board, id, '결과')
   await flush()
   const { findings, requestId } = board.get(id)
@@ -434,7 +475,7 @@ test('read-only task writes a unique dated report before releasing the dependent
   const next = board.enqueue({ ...job, cwd, after: id })
   await flush()
   complete(board, id, '원문 확인')
-  assert.equal(board.get(next).status, 'waiting')
+  assert.equal(board.get(id).work?.checkedBy, undefined)
   await flush()
   const task = board.get(id)
   assert.equal(task.status, 'done')
@@ -442,7 +483,7 @@ test('read-only task writes a unique dated report before releasing the dependent
   assert.match(r.folder, /^\d{4}-\d\d-\d\d_\d{6}_주간_보고_내용_/)
   assert.ok(r.path.startsWith(join(cwd, 'Maestro')))
   assert.match(readFileSync(r.path, 'utf8'), /원문 확인/)
-  assert.match((board.report(id, r.folder) as { text: string }).text, /원문 첫 문단/)
+  assert.doesNotMatch((board.report(id, r.folder) as { text: string }).text, /## 파일 변경 검증/)
   assert.equal(board.get(next).status, 'running')
   complete(board, next)
   await flush()
@@ -524,12 +565,12 @@ test('only selected, unchanged scratch files can be deleted and approval token i
   )
   assert.ok(existsSync(join(work, 'nested', 'note.txt')))
 })
-test('the reviewer receives actual current-turn change metadata, approval decisions and previous evidence as separate data', async (ctx) => {
+test('only the comparison goes to the reviewer, execution evidence and permissions stay local', async (ctx) => {
   const prompts: string[] = []
   const { board, cwd } = await fixture(ctx, {
     inspect: async (_, __, prompt) => {
       prompts.push(prompt)
-      return clear
+      return fileVerdict(prompt)
     },
   })
   const taskInput = {
@@ -544,7 +585,7 @@ test('the reviewer receives actual current-turn change metadata, approval decisi
   const base = { threadId: t.threadId, turnId: t.lastTurn, cwd }
   const event = (item: object) => board.event('item/completed', { ...base, item })
   for (const file of ['수정본.txt', 'added.md', 'final.csv', 'shell.ts'])
-    writeFileSync(join(cwd, file), 'PRIVATE_FILE_CONTENT')
+    writeFileSync(join(cwd, file), '수정된 파일 내용')
   event({
     id: 'change',
     type: 'fileChange',
@@ -601,12 +642,13 @@ test('the reviewer receives actual current-turn change metadata, approval decisi
   await flush()
   assert.equal(t.status, 'done')
   const current = JSON.parse(prompts[1].split('\n').at(-1)!)
+  assert.ok(current.comparison.some((row: { path: string }) => row.path === 'shell.ts'))
+  assert.equal(current.comparison.find((row: { path: string }) => row.path === 'shell.ts').before, 'before')
+  assert.ok(!current.comparison.some((row: { path: string }) => row.path === 'old.csv'))
+  assert.equal(current.activity, undefined)
+  const activity = t.work!.reviewEvidence!
   assert.deepEqual(
-    current.activity.changes.map((c: { kind: string; path: string; file: string }) => [
-      c.kind,
-      c.path,
-      c.file,
-    ]),
+    activity.changes.map((c: { kind: string; path: string; file: string }) => [c.kind, c.path, c.file]),
     [
       ['move', '수정본.txt', 'present'],
       ['delete', 'old.csv', 'absent'],
@@ -615,15 +657,15 @@ test('the reviewer receives actual current-turn change metadata, approval decisi
       ['linked', 'final.csv', 'present'],
     ]
   )
-  assert.equal(current.activity.changes[0].from, '원본.txt')
-  assert.deepEqual(current.activity.approvals, [
+  assert.equal(activity.changes[0].from, '원본.txt')
+  assert.deepEqual(activity.approvals, [
     { kind: 'command', result: 'accepted', command: 'git push', step: 2 },
   ])
-  assert.equal(current.activity.agent, 'codex')
-  assert.equal(current.activity.coverage.filteredCommands, 130)
-  assert.equal(current.activity.coverage.filteredFiles, true)
-  assert.equal(current.activity.checks[0].command, 'git push')
-  assert.deepEqual(current.activity.checks[1].counts, ['pass 19'])
+  assert.equal(activity.agent, 'codex')
+  assert.equal(activity.coverage!.filteredCommands, 130)
+  assert.equal(activity.coverage!.filteredFiles, true)
+  assert.equal(activity.checks[0].command, 'git push')
+  assert.deepEqual(activity.checks[1].counts, ['pass 19'])
   assert.doesNotMatch(prompts[1], /PRIVATE_|SECRET|\.env/)
   assert.equal(prompts[1].includes(JSON.stringify(cwd).slice(1, -1)), false)
   const report = readFileSync(t.reports![0].path, 'utf8')
@@ -634,36 +676,22 @@ test('the reviewer receives actual current-turn change metadata, approval decisi
   await flush()
   complete(board, id, '이전 결과 설명')
   await flush()
-  const follow = JSON.parse(prompts[2].split('\n').at(-1)!)
-  assert.equal(follow.previousEvidence.changes.length, 5)
-  assert.equal(follow.previousEvidence.checks[0].command, 'git push')
-  assert.deepEqual(follow.activity.approvals, [])
-  assert.deepEqual(follow.activity.changes, [])
+  assert.equal(prompts.length, 2)
+  assert.deepEqual(board.get(id).work?.verification, [])
   assert.equal(board.snapshot().tasks.find((t) => t.id === id)?.work?.previousEvidence, undefined)
   const separate = board.enqueue({ ...job, cwd })
   await flush()
   complete(board, separate)
   await flush()
-  assert.equal(JSON.parse(prompts[3].split('\n').at(-1)!).previousEvidence, undefined)
+  assert.equal(prompts.length, 2)
 })
-test('steps 3 and 4 reach the reviewer, board, and report even when the display command is clipped', async (ctx) => {
+test('git pull and status still reach the board and report but create no file verification', async (ctx) => {
   const prompts: string[] = []
   const { cwd, board } = await fixture(ctx, {
     inspect: async (choice, _, prompt) => {
       assert.equal(choice.agent, 'claude')
       prompts.push(prompt)
-      return JSON.stringify({
-        ...JSON.parse(clear),
-        verification: [
-          {
-            criterion: 'pull 실행 및 충돌 확인',
-            proof: prompts.length === 1 ? 'pull' : 'general',
-            target: 'main',
-            state: prompts.length === 1 ? 'planned' : 'unverified',
-            evidence: '',
-          },
-        ],
-      })
+      return clear
     },
   })
   const id = board.enqueue({
@@ -714,9 +742,8 @@ test('steps 3 and 4 reach the reviewer, board, and report even when the display 
   )
   complete(board, id, 'pull 후 상태 조회')
   await flush()
-  assert.equal(prompts.length, 2)
-  const after = JSON.parse(prompts[1].split('\n').at(-1)!)
-  const [pull, status] = after.activity.checks.slice(-2)
+  assert.equal(prompts.length, 1)
+  const [pull, status] = t.work!.reviewEvidence!.checks.slice(-2)
   assert.equal(pull.step, 3)
   assert.match(
     pull.command,
@@ -725,7 +752,7 @@ test('steps 3 and 4 reach the reviewer, board, and report even when the display 
   assert.deepEqual(pull.update, { result: 'fast-forward', from: 'aaaaaaa', to: 'bbbbbbb', filesChanged: 32 })
   assert.equal(status.step, 4)
   assert.equal(status.combined, true)
-  assert.equal(status.localRefs.HEAD, 'b'.repeat(40))
+  assert.equal(status.localRefs?.HEAD, 'b'.repeat(40))
   assert.deepEqual(status.range, { revisions: 'aaaaaaa..HEAD', commits: 13 })
   assert.deepEqual(status.status, {
     branch: 'release/0.2.7',
@@ -733,32 +760,23 @@ test('steps 3 and 4 reach the reviewer, board, and report even when the display 
     codes: { ' M': 1, '??': 1 },
     conflicts: 0,
   })
-  assert.equal(after.pullCheck.state, 'passed')
   assert.equal(t.status, 'done')
   const saved = board.snapshot().tasks.find((task) => task.id === id)!.work!
-  assert.equal(saved.verification?.[0].state, 'passed')
+  assert.deepEqual(saved.verification, [])
   assert.deepEqual(saved.reviewEvidence?.checks[2].update, pull.update)
   const report = readFileSync(t.reports![0].path, 'utf8')
   assert.match(report, /#3 git pull.*Fast-forward.*변경 파일 32개/)
   assert.match(report, /#4 git status --short --branch.*미해결 충돌 0건/)
-  assert.doesNotMatch(report + prompts[1] + JSON.stringify(saved), /PRIVATE_/)
+  assert.doesNotMatch(report + prompts[0] + JSON.stringify(saved), /PRIVATE_/)
 })
-test('release proof cannot be downgraded by the reviewer or borrowed from a previous turn', async (ctx) => {
-  let i = 0
+test('publication and old proof rows do not create file verification requirements', async (ctx) => {
+  let calls = 0
   const { board, cwd } = await fixture(ctx, {
     inspect: async () => {
-      const before = i++ % 2 === 0
+      calls++
       return JSON.stringify({
         ...JSON.parse(clear),
-        verification: [
-          {
-            criterion: '정식 게시 확인',
-            state: before ? 'planned' : 'passed',
-            evidence: before ? '' : '게시 확인',
-            proof: before ? 'release' : 'general',
-            target: before ? 'v1.0.0' : '',
-          },
-        ],
+        verification: [{ criterion: '정식 게시', proof: 'release', state: 'unverified', evidence: '' }],
       })
     },
   })
@@ -790,8 +808,9 @@ test('release proof cannot be downgraded by the reviewer or borrowed from a prev
   await flush()
   complete(board, id, '게시 확인')
   await flush()
-  assert.equal(board.get(id).status, 'review')
-  assert.equal(board.get(id).findings?.[0].code, 'unverified')
+  assert.equal(board.get(id).status, 'done')
+  assert.deepEqual(board.get(id).work?.verification, [])
+  assert.equal(calls, 2)
 })
 
 test('a redirected output directory cannot escape the project', async (ctx) => {
@@ -810,25 +829,33 @@ test('Claude and Codex can work on the same job, remain separate on handoff and 
   const agents: string[] = []
   const { board, cwd, calls } = await fixture(ctx, {
     claudeRun: async (cwd, choice, text, signal, opts) => {
-      assert.equal(opts?.access, 'read-only')
+      assert.equal(opts?.access, 'workspace-write')
       assert.ok(!signal.aborted)
+      writeFileSync(join(cwd, 'result.md'), '분석한 문서 요약')
+      opts!.event({
+        type: 'fileChange',
+        id: 'claude-write',
+        status: 'completed',
+        changes: [{ path: 'result.md', kind: { type: 'write' } }],
+      })
       return '분석한 문서 요약'
     },
     inspect: async (choice, cwd, prompt) => {
       agents.push(choice.agent)
-      assert.match(prompt, /분석한 문서 요약/)
-      return clear
+      if (agents.length === 2) assert.match(prompt, /분석한 문서 요약/)
+      return fileVerdict(prompt)
     },
   })
   const id = board.enqueue({
     ...job,
+    access: 'workspace-write',
     cwd,
     agent: 'claude',
     model: 'sonnet',
     reviewer: { agent: 'codex', model: 'gpt-test', effort: 'high' },
   })
   await flush()
-  assert.deepEqual(agents, ['codex'])
+  assert.deepEqual(agents, ['codex', 'codex'])
   assert.equal(board.get(id).status, 'done')
   assert.equal((await board.history(id)).data.at(-1)?.text, '분석한 문서 요약')
   const next = await board.handoff({ ...job, id, text: '이어가기' })
@@ -879,13 +906,15 @@ test('Claude command results keep exit codes and never report unfinished command
 })
 test('review failure and missing evidence never advance dependencies until verified', async (ctx) => {
   const { board, cwd } = await fixture(ctx, {
-    inspect: async () => {
+    inspect: async (_, __, prompt) => {
+      if (!JSON.parse(prompt.split('\n').at(-1)!).comparison.length) return clear
       throw new Error('검토 실패')
     },
   })
-  const id = board.enqueue({ ...job, cwd })
+  const id = board.enqueue({ ...job, cwd, access: 'workspace-write' })
   const next = board.enqueue({ ...job, cwd, after: id })
   await flush()
+  changed(board, id, cwd)
   complete(board, id)
   await flush()
   assert.equal(board.get(id).status, 'review')

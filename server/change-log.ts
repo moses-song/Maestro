@@ -6,7 +6,7 @@ import type { Payload } from './codex.ts'
 
 type Change = Omit<ChangeEvidence, 'file'>
 const maxFiles = 48
-const sensitive =
+export const sensitive =
   /(?:^|\/)(?:node_modules|appdata|maestro\/[^/]+\/work)(?:\/|$)|(?:^|[\/_. -])(?:password|credentials?|secrets?|tokens?|api[_.-]?key|id_rsa|id_ed25519|비밀번호|개인정보)(?:[\/_. -]|$)|\.(?:pem|pfx|key|p12|kdbx)$|@|(?:ghp_|github_pat_|sk-)[\w-]{12,}|\d{6}[- ][1-8]\d{6}|01[016789][- ]?\d{3,4}[- ]?\d{4}/i
 
 function lineCounts(diff: unknown) {
@@ -24,6 +24,16 @@ function lineCounts(diff: unknown) {
 // truncation. Only the final aggregate diff contributes additional paths.
 export class ChangeLog {
   private files = new Map<string, Change>()
+  // Diffs live only for the current request. They are not part of saved review evidence.
+  readonly patches = new Map<string, string>()
+  private patchSize = 0
+  private patch(path: string, diff: unknown) {
+    if (!this.files.has(path) || typeof diff !== 'string' || !/^[-+]/m.test(diff)) return
+    this.patchSize -= this.patches.get(path)?.length || 0
+    const part = diff.slice(0, Math.min(160000, 512000 - this.patchSize))
+    this.patches.set(path, part)
+    this.patchSize += part.length
+  }
   partial = false
   private root: string
   constructor(root: string) {
@@ -69,6 +79,7 @@ export class ChangeLog {
       const op = c.kind?.type
       const kind = dest ? 'move' : op === 'add' || op === 'delete' || op === 'update' ? op : 'write'
       this.put({ path, from, kind, step, lines: lineCounts(c.diff) })
+      if (!this.patches.has(path)) this.patch(path, c.diff)
     }
   }
   private aggregate(diff: string) {
@@ -95,6 +106,7 @@ export class ChangeLog {
           kind: after === '/dev/null' ? 'delete' : before === '/dev/null' ? 'add' : 'diff',
           lines,
         })
+      this.patch(path, section)
     }
   }
   finish(diff: string, answer: string) {

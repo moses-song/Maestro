@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
-import { RunEvidence, verificationFor } from '../server/verification.ts'
+import { RunEvidence } from '../server/verification.ts'
 import { gitObservation } from '../server/git-observations.ts'
 import { pullVerdict } from '../server/git-worktree.ts'
 import { messageOf } from '../server/policy.ts'
@@ -73,21 +73,15 @@ test('merge, rebase and autostash conflicts override both success text and zero 
   assert.equal(merge?.update?.result, 'merged')
   assert.equal(merge?.commit, undefined)
 })
-test('each unmerged porcelain code fails the planned check even when a reviewer reports success', () => {
+test('each unmerged porcelain code is preserved in optional pull diagnostics', () => {
   for (const code of ['UU', 'AU', 'UA', 'UD', 'DU', 'AA', 'DD']) {
     const data = new RunEvidence()
     add(data, pull, fast)
     add(data, status, clean + '\n' + code + ' SECRET.txt')
-    const criterion = 'pull 결과 확인'
-    const results = verificationFor(
-      [{ criterion, proof: 'general', state: 'passed', evidence: '문제 없음' }],
-      false,
-      [{ criterion, state: 'planned', proof: 'pull', target: 'main', evidence: '' }],
-      data.snapshot().checks
-    )
-    assert.equal(results[0].state, 'failed')
-    assert.match(results[0].evidence, /미해결 충돌 1건/)
-    assert.doesNotMatch(JSON.stringify(results), /SECRET/)
+    const result = pullVerdict(data.snapshot().checks, 'main')
+    assert.equal(result.state, 'failed')
+    assert.match(result.evidence, /미해결 충돌 1건/)
+    assert.doesNotMatch(JSON.stringify(result), /SECRET/)
   }
 })
 test('failure and stale previous results cannot verify pull, retries require new status', () => {

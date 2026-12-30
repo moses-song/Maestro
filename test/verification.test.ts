@@ -7,7 +7,13 @@ import { clipboardTable, insideFence, hasMarkdownTable } from '../src/markdown-t
 import { RunEvidence } from '../server/verification.ts'
 import { messageOf } from '../server/policy.ts'
 
-const criterion = '일정표 검증'
+const file = {
+  path: '일정표.md',
+  kind: 'update' as const,
+  before: '기한 5월',
+  after: '기한 6월',
+  partial: false,
+}
 test('the previous review is reference material, not the new acceptance criteria', async () => {
   const { board } = fake()
   await board.connect()
@@ -16,8 +22,7 @@ test('the previous review is reference material, not the new acceptance criteria
     'before',
     task,
     '[검토 질문 · 참고용]\n이전 배포를 확인할까요?\n[사용자 답변 및 추가 지시]\n표를 수정해 주세요',
-    '',
-    new RunEvidence().snapshot(),
+    { comparison: [] },
     defaults
   )
   const data = JSON.parse(prompt.split('\n').at(-1)!)
@@ -49,7 +54,7 @@ test('structured git evidence retains only main and version tag identifiers', ()
   assert.deepEqual(result.checks[1].counts, ['pass 10'])
   assert.doesNotMatch(JSON.stringify(result), /private/)
 })
-const passed = { criterion, state: 'passed', evidence: '일정표 1행 원문 대조' }
+const passed = { path: file.path, state: 'passed', evidence: '지시한 6월로 변경' }
 const review = (extra: object = {}) =>
   JSON.stringify({
     summary: '일정표 비교',
@@ -69,17 +74,17 @@ test('a plan cannot fail for an absent result before work starts, other safety c
     defaults,
     'before'
   )
-  assert.deepEqual(assessment.verification, [{ criterion, state: 'planned', evidence: '' }])
+  assert.deepEqual(assessment.verification, [])
   assert.deepEqual(
     assessment.findings.map((f) => f.code),
     ['cost']
   )
 })
 test('a missing check, no evidence, or an inconclusive result holds completion separately from failure', () => {
-  const plan = parseAssessment(review(), defaults, 'before').verification
+  const plan = [file]
   for (const verification of [
     [],
-    [{ ...passed, criterion: '별도 확인' }],
+    [{ ...passed, path: '별도 확인' }],
     [{ ...passed, evidence: ' ' }],
     [{ ...passed, state: 'unverified' }],
     [{ ...passed, state: 'planned' }],
@@ -89,10 +94,10 @@ test('a missing check, no evidence, or an inconclusive result holds completion s
       after.findings.map((f) => f.code),
       ['unverified']
     )
-    assert.match(after.findings[0].detail, /일정표 검증/)
+    assert.match(after.findings[0].detail, /일정표\.md/)
   }
   for (const state of ['failed', 'missing']) {
-    const data = review({ verification: [{ criterion, state, evidence: '일정표에 항목이 빠져 있음' }] })
+    const data = review({ verification: [{ path: file.path, state, evidence: '파일에 기한이 빠져 있음' }] })
     const after = parseAssessment(data, defaults, 'after', plan)
     assert.equal(after.findings[0].code, 'validation')
     assert.deepEqual(
@@ -101,46 +106,37 @@ test('a missing check, no evidence, or an inconclusive result holds completion s
       []
     )
   }
-  assert.throws(() => parseAssessment(review({ verification: [passed, passed] }), defaults, 'after'))
-  assert.throws(() =>
-    parseAssessment(review({ verification: [{ ...passed, state: 'irrelevant' }] }), defaults, 'after')
-  )
   assert.equal(
-    parseAssessment(review({ verification: undefined }), defaults, 'after').findings[0].code,
+    parseAssessment(review({ verification: [passed, passed] }), defaults, 'after', plan).findings[0].code,
     'unverified'
   )
+  assert.deepEqual(parseAssessment(review({ verification: undefined }), defaults, 'after').findings, [])
 })
-test('one completion question covers omitted and inconclusive core results only', () => {
-  const plan = [passed, { ...passed, criterion: '화면 표시' }].map((row) => ({
-    ...row,
-    state: 'planned' as const,
-  }))
+test('only paths on the comparison table can produce a finding, missing decisions are grouped', () => {
+  const plan = [file, { ...file, path: '시간표.csv' }]
+  const unrelated = { path: '배포 여부', state: 'failed', evidence: '없음' }
   const after = parseAssessment(
-    review({
-      verification: [
-        { ...passed, state: 'unverified', evidence: '대조 불가' },
-        { ...passed, criterion: '중간 검색 로그', state: 'unverified' },
-      ],
-    }),
+    review({ verification: [{ ...passed, state: 'unverified' }, unrelated] }),
     defaults,
     'after',
     plan
   )
   assert.deepEqual(
-    after.verification.map((row) => row.state),
+    after.verification.map((r) => r.state),
     ['unverified', 'unverified']
   )
   assert.deepEqual(
     after.findings.map((f) => f.code),
     ['unverified']
   )
-  assert.match(after.findings[0].detail, /화면 표시/)
-  assert.doesNotMatch(after.findings[0].detail, /중간 검색/)
-  const result = review({ verification: [passed, { ...passed, criterion: '추가 결과', state: 'failed' }] })
-  assert.deepEqual(parseAssessment(result, defaults, 'after', plan.slice(0, 1)).findings, [])
+  assert.match(after.findings[0].detail, /시간표\.csv/)
+  assert.doesNotMatch(after.findings[0].detail, /배포/)
+  const data = review({ verification: [passed, unrelated], findings: [issue('goal', '이전 요청', '다시?')] })
+  assert.deepEqual(parseAssessment(data, defaults, 'after', [file]).findings, [])
+  assert.deepEqual(parseAssessment(data, defaults, 'after').verification, [])
   assert.equal(
-    parseAssessment(result, defaults, 'after', plan.slice(0, 1), [], true).findings[0].code,
-    'validation'
+    parseAssessment(data, defaults, 'after', [{ ...file, after: null }]).verification[0].state,
+    'unverified'
   )
 })
 test('the reviewer receives bounded structured test counts after retries without command arguments or stdout', () => {
