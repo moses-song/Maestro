@@ -6,6 +6,7 @@ import type { CommandEvidence, ReviewEvidence } from '../src/review-evidence.ts'
 import { ChangeLog } from './change-log.ts'
 import { gitObservation, verifyOperation } from './git-observations.ts'
 import { pullVerdict } from './git-worktree.ts'
+import { queryLabel } from './approval-scope.ts'
 import { check } from './policy.ts'
 
 import { commandLabel, commandSignals } from './run-observations.ts'
@@ -27,6 +28,7 @@ function counts(output: string) {
 }
 
 function group(c: CommandEvidence) {
+  if (c.command === '파일·폴더 조회' || c.command === '로컬 Git 조회') return 'read'
   if (/^git(?:\.exe)? pull\b/i.test(c.command)) return 'pull'
   if (c.update) return 'merge-result'
   if (c.status) return 'worktree'
@@ -124,7 +126,8 @@ export class RunEvidence {
         : undefined
       const incomplete = !inScope || truncated || raw.length > 16000
       if (incomplete) this.partial = true
-      const command = observation?.command || commandLabel(raw.slice(0, 16000))
+      const recognized = observation?.command || commandLabel(raw.slice(0, 16000))
+      const command = recognized || (inScope ? queryLabel(raw) : undefined)
       label = command || '명령'
       if (!command) this.filtered++
       if (command) {
@@ -135,7 +138,7 @@ export class RunEvidence {
           counts: !incomplete && /test|jest|playwright/i.test(command) ? counts(output) : [],
           ...(incomplete
             ? { incomplete: true }
-            : !observation
+            : !observation && recognized
               ? commandSignals(raw, command, output, ok)
               : {}),
           ...observation,

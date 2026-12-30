@@ -7,6 +7,7 @@ import { FileMenu, FileList } from './FileLinks.tsx'
 import type { ResultLink } from './types.ts'
 import { RichText } from './PromptEditor.tsx'
 import {
+  ruleTitle,
   rules,
   skippable,
   verificationLabels,
@@ -229,7 +230,7 @@ export function Findings({
       {!!rows.length && (
         <details className="verification" open={reviewing || rows.some((r) => r.state === 'planned')}>
           <summary>
-            핵심 결과 검증 ·{' '}
+            {ruleTitle('validation')} ·{' '}
             {rows.every((r) => r.state === 'planned')
               ? rows.length + '개 예정'
               : rows.filter((r) => r.state === 'passed').length + '/' + rows.length + ' 통과'}
@@ -273,11 +274,11 @@ export function Findings({
           <div className="finding" key={i}>
             <strong>
               {f.code === 'unverified'
-                ? verificationLabels.unverified
+                ? ruleTitle('validation') + ' · ' + verificationLabels.unverified
                 : f.code === 'check'
                   ? '자동 판정 확인'
                   : f.code in rules
-                    ? rules[f.code as Rule][0]
+                    ? ruleTitle(f.code as Rule)
                     : t.info}
             </strong>
             <RichText text={f.detail} />

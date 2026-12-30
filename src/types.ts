@@ -29,6 +29,9 @@ export const rules = {
 } as const
 export type Rule = keyof typeof rules
 export const ruleKeys = Object.keys(rules) as Rule[]
+export const orderedRules = (enabled: readonly Rule[] = ruleKeys) =>
+  ruleKeys.filter((key) => enabled.includes(key))
+export const ruleTitle = (key: Rule) => ruleKeys.indexOf(key) + 1 + '. ' + rules[key][0]
 export const verificationLabels = {
   planned: '확인 예정',
   passed: '통과',
@@ -205,6 +208,7 @@ export type BoardState = {
   reviewEvidenceAvailable?: boolean
   gitReviewAvailable?: boolean
   scopedGitApprovalAvailable?: boolean
+  scopedReadsAvailable?: boolean
   focusedReviewAvailable?: boolean
   reviewTraceAvailable?: boolean
   approvalPolicyAvailable?: boolean

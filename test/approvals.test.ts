@@ -1,10 +1,11 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { mkdtempDisposableSync, mkdirSync, writeFileSync, linkSync, symlinkSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fake, job, flush, complete } from './fixture.ts'
-import { credentialTools, decideApproval } from '../server/approvals.ts'
+import { approvalLookup, credentialTools, decideApproval } from '../server/approvals.ts'
 import type { Payload } from '../server/codex.ts'
 import { defaults, type ApprovalMode } from '../src/types.ts'
 
@@ -39,14 +40,37 @@ test('only literal project reads are delegated, not shell snippets or display hi
   assert.equal(args.approvalsReviewer, 'user')
   assert.equal(args.approvalPolicy, 'on-request')
   assert.equal(args.config.allow_login_shell, false)
+  writeFileSync(join(cwd, 'docs', 'read me.md'), 'notes')
+  writeFileSync(join(cwd, '.gitignore'), 'dist/')
   for (const command of [
     'pwd',
+    'pwd\nls',
+    'Get-ChildItem -Force | Select-Object Name, Length',
+    'Test-Path -LiteralPath docs/sample.md -PathType Leaf',
+    'Get-Item docs/sample.md | Select-Object -Property FullName,Length',
+    'Get-Content docs/sample.md | Select-Object -Skip 1 -First 30',
+    'Get-Content -LiteralPath "docs/read me.md", docs/sample.md | Select-Object -Index (1..20)',
+    'Get-Content .gitignore\r\nGet-Content docs/sample.md',
+    'Select-String -LiteralPath docs/sample.md -Pattern notes -SimpleMatch',
+    'grep -n -- notes docs/sample.md',
+    'head -n 3 docs/sample.md',
     'ls -la docs',
     'Get-ChildItem -LiteralPath . -Name',
     'Get-Content -Encoding UTF8 -LiteralPath "docs/sample.md"',
     'cat docs/sample.md',
     ...(process.platform === 'win32'
       ? [
+          '"' +
+            join(
+              process.env.ProgramFiles!,
+              'WindowsApps',
+              'OpenAI.CodexPrimaryRuntime.v26-1209-891-0_26.1209.891.0_x64__3k8sg7r9htsxt',
+              'dependencies',
+              'native',
+              'powershell',
+              'pwsh.exe'
+            ).replaceAll('\\', '\\\\') +
+            `" -NoProfile -Command 'Get-Content -LiteralPath '"'"'docs/sample.md'"'"''`,
           '"' +
             join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') +
             '" -NoProfile -Command "Get-ChildItem"',
@@ -62,7 +86,17 @@ test('only literal project reads are delegated, not shell snippets or display hi
   assert.equal(JSON.stringify(t.approvalLog).includes(cwd), false)
   for (const command of [
     'pwd; whoami',
-    'pwd\nls',
+    'Get-Content docs/sample.md\nRemove-Item docs/sample.md',
+    'Get-Content docs/sample.md, .env',
+    'Get-Content docs/sample.md, -Raw',
+    'Get-Content "-Tail" 2 docs/sample.md',
+    'Get-Content "docs/sample.md,docs/sample.md"',
+    'Get-Content docs/sample.md | Select-Object -First 5 | Remove-Item',
+    'Get-Content docs/sample.md | Select-Object -Index (1..3000)',
+    'grep -- -n .env docs/sample.md',
+    'rg --pre example notes docs/sample.md',
+    'Get-Content -LiteralPath docs/sample.md | Set-Content out.txt',
+    Array(13).fill('pwd').join('\n'),
     'ls | cat',
     'ls > destination.txt',
     'pwd && ls',
@@ -95,6 +129,87 @@ test('only literal project reads are delegated, not shell snippets or display hi
   request(cmd, { command: 'pwd', availableDecisions: ['decline', 'acceptForSession'] })
   assert.deepEqual(replies.at(-1)?.result, { decision: 'decline' })
   assert.equal(board.get(id).approvalLog?.[0].result, 'blocked')
+})
+
+test('source types and references are readable but a protected member of a query keeps the whole request interactive', async (ctx) => {
+  const { t, cwd, base } = await setup(ctx)
+  const path = join(cwd, 'docs', 'types.ts')
+  const command = 'Get-Content docs/sample.md, docs/types.ts'
+  assert.equal(
+    decideApproval(t, cmd, {
+      ...base,
+      command: 'Get-Location',
+      additionalPermissions: {},
+      proposedNetworkPolicyAmendments: [],
+    })?.action,
+    'allow'
+  )
+  const decision = () => decideApproval(t, cmd, { ...base, command })!
+  const source =
+    'type View = { token: string; apiKey: string }\nconst token = randomUUID()\nconst view = { token: preview.token, active: a.token === b.token }\nconst protectedFields = /주민등록번호|여권번호|신용카드번호/'
+  writeFileSync(path, source)
+  assert.equal(decision().action, 'allow')
+  writeFileSync(path, source + '\nconst record = { 주민등록번호: "placeholder" }')
+  assert.equal(decision().action, 'ask')
+  writeFileSync(path, source + '\nconst token = "placeholder"')
+  assert.equal(decision().action, 'ask')
+  assert.match(decision().risk, /조회 대상/)
+  assert.doesNotMatch(JSON.stringify(decision()), /placeholder/)
+})
+
+test('local Git summaries need an ordinary repository and no extra execution privileges', async (ctx) => {
+  const { cwd, t, base, rpc } = await setup(ctx)
+  const git = (...args: string[]) => execFileSync('git', args, { cwd, windowsHide: true })
+  const checked = async (command: string, fields: Payload = {}) => {
+    const p = { ...base, command, ...fields }
+    const plan = decideApproval(t, cmd, p)!
+    const result = await approvalLookup(rpc, t, p, plan)
+    return result ? decideApproval(t, cmd, p, undefined, undefined, result.git)! : plan
+  }
+  const status = 'git status --short --branch'
+  assert.equal((await checked(status)).action, 'ask')
+  // Avoid depending on custom global hooks or filters on a developer's PC.
+  const saved = {
+    GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL,
+    GIT_CONFIG_NOSYSTEM: process.env.GIT_CONFIG_NOSYSTEM,
+  }
+  ctx.after(() => {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  })
+  process.env.GIT_CONFIG_GLOBAL = join(cwd, 'empty.config')
+  process.env.GIT_CONFIG_NOSYSTEM = '1'
+  git('init', '-q')
+  for (const command of [
+    status,
+    'git diff --stat',
+    'git diff --cached --name-only',
+    'git rev-parse HEAD main origin/main',
+    'git log -1 --format="%H %P" HEAD',
+    'git ls-files\nGet-Content docs/sample.md',
+  ]) {
+    assert.equal((await checked(command)).action, 'allow', command)
+  }
+  for (const command of [
+    'git status --porcelain >out.txt',
+    'git diff',
+    'git diff --stat --output=out.txt',
+    'git push',
+    'git status\ngit add .',
+    'git config --list',
+    'git status\nGet-Content .env',
+  ]) {
+    assert.equal((await checked(command)).action, 'ask', command)
+  }
+  assert.equal(
+    (await checked(status, { additionalPermissions: { network: { enabled: true } } })).action,
+    'ask'
+  )
+  assert.equal((await checked(status, { cwd: join(cwd, 'docs') })).action, 'ask')
+  git('config', '--local', 'core.fsmonitor', 'custom-monitor')
+  assert.equal((await checked(status)).action, 'ask')
 })
 
 test('read grants are restricted to canonical paths, one turn and the exact requested profile', async (ctx) => {

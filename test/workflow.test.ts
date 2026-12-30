@@ -13,7 +13,7 @@ import {
 import { tmpdir } from 'node:os'
 import { resolve, join } from 'node:path'
 import { Board, type Runtime } from '../server/board.ts'
-import { defaults, ruleKeys } from '../src/types.ts'
+import { defaults, ruleKeys, ruleTitle } from '../src/types.ts'
 import { parseAssessment, issue } from '../server/assessment.ts'
 import { fake, complete, flush, job } from './fixture.ts'
 import { SignIn, emptyAccounts, authLink } from '../server/accounts.ts'
@@ -320,6 +320,8 @@ test('planned checks reach the worker and reviewer, resolved retries pass and th
   await flush()
   const data = JSON.parse(prompts[1].split('\n').at(-1)!)
   assert.deepEqual(data.requiredChecks, [criterion])
+  assert.deepEqual(data.reviewRules, ruleKeys.map(ruleTitle))
+  assert.doesNotMatch(prompts[1], /Maestro 검토 요약에 해당 값이 없어 미확인/)
   assert.deepEqual(data.activity.checks[1].counts, ['pass 4', 'fail 0'])
   assert.doesNotMatch(prompts[1], /PRIVATE_RAW/)
   assert.equal(task.status, 'done')

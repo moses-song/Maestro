@@ -1,6 +1,7 @@
 import { isAbsolute, relative, sep } from 'node:path'
 import {
   defaults,
+  orderedRules,
   ruleKeys,
   type Access,
   type ApprovalMode,
@@ -107,7 +108,7 @@ export function settingsFor(input: Payload): Settings {
     review,
     approvalMode: approvalMode(input.approvalMode === undefined ? defaults.approvalMode : input.approvalMode),
     skill,
-    checks: [...new Set(checks)],
+    checks: orderedRules(checks),
     memoryLimit,
     autoMemory,
     syncSeconds,

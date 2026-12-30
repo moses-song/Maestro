@@ -6,7 +6,7 @@ import { messageOf } from '../server/policy.ts'
 import { parseAssessment, schema, workerInstructions } from '../server/assessment.ts'
 import { settingsFor } from '../server/policy.ts'
 import { fake } from './fixture.ts'
-import { defaults } from '../src/types.ts'
+import { defaults, ruleTitle } from '../src/types.ts'
 import { evidenceLines } from '../src/review-evidence.ts'
 
 function run(data: RunEvidence, command: string, output = '', extra: Record<string, unknown> = {}) {
@@ -183,6 +183,51 @@ test('a real local merge and matching main can resolve an inconclusive reviewer 
   run(data, 'git push origin main', 'aaaaaaa..ddddddd  main -> main')
   assert.equal(check().verification[0].state, 'unverified')
 })
+test('the reviewer sees query completion but never its arguments, contents or simulated test totals', () => {
+  const data = new RunEvidence()
+  run(data, 'Get-Content docs/PRIVATE.md | Select-Object -First 3', 'PRIVATE_DATA\nℹ pass 90')
+  run(data, 'Get-Content docs/OTHER.md', 'PRIVATE_FAILURE', { exitCode: 1, status: 'failed' })
+  run(data, 'Get-Content docs/MIXED.md\nRemove-Item docs/MIXED.md', '')
+  const packet = data.snapshot()
+  assert.deepEqual(
+    packet.checks.map((c) => [c.command, c.outcome, c.counts]),
+    [
+      ['파일·폴더 조회', 'completed exit 0', []],
+      ['파일·폴더 조회', 'failed exit 1', []],
+    ]
+  )
+  assert.equal(packet.coverage?.filteredCommands, 1)
+  assert.doesNotMatch(JSON.stringify(packet), /PRIVATE|OTHER|MIXED|pass 90/)
+})
+
+test('rule numbers and ordering stay fixed when checks are re-enabled or suggested out of order', () => {
+  const settings = settingsFor({ checks: ['validation', 'cost', 'goal', 'cost'] })
+  assert.deepEqual(settings.checks?.map(ruleTitle), [
+    '1. 목적이 불분명함',
+    '4. 추가 비용 발생',
+    '5. 핵심 결과 검증',
+  ])
+  assert.match(
+    workerInstructions(settings),
+    /1\. 목적이 불분명함[^\n]*\n4\. 추가 비용 발생[^\n]*\n5\. 핵심 결과 검증/
+  )
+  const findings = ['cost', 'goal'].map((code) => ({
+    code,
+    detail: '검토',
+    question: '확인할까요?',
+    options: [],
+  }))
+  const result = parseAssessment(
+    JSON.stringify({ summary: '검토', sources: [], findings, verification: [] }),
+    settings,
+    'before'
+  )
+  assert.deepEqual(
+    result.findings.map((f) => f.code),
+    ['goal', 'cost']
+  )
+})
+
 test('retired review categories cannot return through old settings or reviewer data', () => {
   assert.deepEqual(defaults.checks, ['goal', 'alternatives', 'conflict', 'cost', 'validation'])
   assert.deepEqual(settingsFor({ checks: ['privacy', 'goal', 'impact', 'ungrounded'] }).checks, [

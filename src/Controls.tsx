@@ -20,6 +20,7 @@ import {
   agentNames,
   defaults,
   ruleKeys,
+  ruleTitle,
   rules,
   type Agent,
   type BoardState,
@@ -475,12 +476,14 @@ export function SettingsForm({
                     onChange={(e) =>
                       set({
                         ...form,
-                        checks: e.target.checked ? [...checks, k] : checks.filter((v) => v !== k),
+                        checks: ruleKeys.filter((key) =>
+                          key === k ? e.target.checked : checks.includes(key)
+                        ),
                       })
                     }
                   />
                   <span>
-                    <strong>{rules[k][0]}</strong>
+                    <strong>{ruleTitle(k)}</strong>
                     {k === 'validation' && <small>추천</small>}
                     <p>{rules[k][1]}</p>
                   </span>
@@ -512,7 +515,10 @@ export function SettingsForm({
                 <div className="policy-guide">
                   <strong>대신 승인</strong>
                   <span>
-                    작업 폴더·로컬 파일 플러그인 조회, 폴더 수정 시 새 폴더·텍스트 문서 생성
+                    {state.scopedReadsAvailable
+                      ? '작업 폴더의 파일 읽기·검색, 로컬 Git 상태·변경 요약, 로컬 파일 플러그인 조회'
+                      : '작업 폴더·로컬 파일 플러그인 조회'}
+                    {' · 폴더 수정 시 새 폴더·텍스트 문서 생성'}
                     {state.scopedGitApprovalAvailable && ' · 확인된 GitHub main 조회 및 갱신(ff-only)'}
                   </span>
                   <strong>직접 확인</strong>
