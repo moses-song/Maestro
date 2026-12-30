@@ -248,9 +248,13 @@ export function Findings({
       {packet && !!evidence.length && (
         <details className="verification review-record">
           <summary>
-            검토 근거 · 파일 {packet.changes.length}건 · 실행 {packet.checks.length}건 · 승인 판단{' '}
+            검토 근거 · 파일 {packet.changes.length}건 · 실행 요약 {packet.checks.length}건 · 권한 응답{' '}
             {packet.approvals.length}건
           </summary>
+          <p>
+            Maestro가 작업 기록에서 선별해 {t.work?.checkedBy || '검토 담당'}에게 전달한 요약입니다. 원본
+            명령과 출력은 실행 기록에서 확인하세요.
+          </p>
           <ul>
             {evidence.map((line, i) => (
               <li key={i}>{line}</li>
@@ -269,22 +273,19 @@ export function Findings({
           <div className="finding" key={i}>
             <strong>
               {f.code === 'unverified'
-                ? '확인 자료 부족'
+                ? '검토 요약으로 확인 불가'
                 : f.code === 'check'
                   ? '자동 판정 확인'
                   : f.code in rules
                     ? rules[f.code as Rule][0]
                     : t.info}
             </strong>
-            {f.code === 'ungrounded' &&
-              (f.excerpt ? (
-                <blockquote>
-                  <small>최종 답변 원문 · {f.line}행</small>
-                  <mark>{f.excerpt}</mark>
-                </blockquote>
-              ) : (
-                <p>답변에서 해당 문장의 위치를 특정할 수 없습니다.</p>
-              ))}
+            {f.code === 'ungrounded' && f.excerpt && (
+              <blockquote>
+                <small>출처를 확인할 핵심 주장 · 답변 {f.line}행</small>
+                {f.excerpt}
+              </blockquote>
+            )}
             <RichText text={f.detail} />
             {f.question && !f.skipped && <b>{f.question}</b>}
             {f.skipped && <p>근거 확인 없이 넘어간 항목입니다.</p>}

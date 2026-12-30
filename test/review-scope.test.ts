@@ -1,0 +1,221 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { join } from 'node:path'
+import { RunEvidence, commandLabel } from '../server/verification.ts'
+import { messageOf } from '../server/policy.ts'
+import { parseAssessment, workerInstructions } from '../server/assessment.ts'
+import { defaults } from '../src/types.ts'
+import { evidenceLines } from '../src/review-evidence.ts'
+
+function run(data: RunEvidence, command: string, output = '', extra: Record<string, unknown> = {}) {
+  const item = {
+    type: 'commandExecution',
+    id: 'tool',
+    command,
+    aggregatedOutput: output,
+    status: 'completed',
+    exitCode: 0,
+    ...extra,
+  }
+  data.add(item, messageOf(item, 'turn')!)
+}
+const scope = 'https://github.com/example/PRIVATE.git'
+const read = 'git config --show-scope --get-urlmatch http.sslVerify ' + scope
+const set = 'git config --local http.' + scope + '.sslVerify true'
+const vite = [
+  "@'",
+  "import { build } from 'vite'",
+  'await build({build:{emptyOutDir:false}})',
+  "'@ | node --input-type=module",
+].join('\n')
+const output =
+  'vite v7.3.8 building client environment for production...\ndist/index.html  0.53 kB\ndist/assets/PRIVATE.js  252 kB\n✓ built in 5.10s'
+const summary = 'ℹ tests 4\nℹ pass 3\nℹ fail 0\nℹ skipped 1'
+test('adjacent quoted PowerShell fragments preserve a Vite here-string and hide embedded examples', () => {
+  // A single command argument displayed by Codex as consecutive quote groups.
+  const prefix = 'pwsh.exe -NoProfile -Command '
+  const encode = (s: string) =>
+    s
+      .split("'")
+      .map((v) => "'" + v + "'")
+      .join('"\'"')
+  const data = new RunEvidence()
+  run(data, prefix + encode("$ErrorActionPreference='Stop'\n" + vite), output)
+  assert.equal(data.snapshot().checks[0].vite?.outputs[0], 'dist/index.html')
+  const sample = prefix + encode("@'\ngit pull origin main\n'@ | node --input-type=module")
+  assert.equal(commandLabel(sample), '')
+  const merged =
+    prefix +
+    "'git switch main\nif($LASTEXITCODE){throw '" +
+    '"' +
+    "'error'}\ngit -c user.name=PRIVATE merge --no-ff local" +
+    '"'
+  assert.equal(commandLabel(merged), 'git merge')
+})
+
+test('test counters, explicit Windows skip, noEmit and Vite outputs have independent evidence', () => {
+  const data = new RunEvidence()
+  run(data, 'node --test', summary)
+  run(
+    data,
+    'pwsh.exe -NoProfile -Command \'node node_modules/typescript/bin/tsc --noEmit\nif($LASTEXITCODE){throw "typecheck"}\n$tests = node --test test/*.test.ts\'',
+    '﹣ PRIVATE # platform=win32\nℹ skipped 1\n' + summary
+  )
+  run(data, vite, output)
+  const packet = data.snapshot()
+  const [a, b, c] = packet.checks
+  assert.equal(a.skipPlatform, undefined)
+  assert.equal(b.skipPlatform, 'win32')
+  assert.deepEqual(b.counts, a.counts)
+  assert.equal(b.noEmit, 'passed')
+  assert.equal(b.vite, undefined)
+  assert.deepEqual(c.vite?.outputs, ['dist/index.html', 'dist/assets/*.js'])
+  assert.match(evidenceLines(packet).join('\n'), /#3 Vite build.*빌드 완료/)
+  assert.doesNotMatch(JSON.stringify(packet), /PRIVATE|LASTEXITCODE/)
+})
+test('scoped certificate writes and reads are distinct, root ignore metadata is visible, private keys are not', () => {
+  const data = new RunEvidence()
+  run(data, read, 'global\tfalse')
+  run(data, set)
+  run(data, 'git status --short --branch\n' + read, '## main\nlocal\ttrue')
+  run(data, 'git config --get credential.helper', 'PRIVATE')
+  run(
+    data,
+    'git config --show-scope --get-urlmatch http.sslVerify https://login@github.com/example/PRIVATE',
+    'local true'
+  )
+  const item = {
+    type: 'fileChange',
+    status: 'completed',
+    changes: ['.gitignore', '.env', '.git/config', '.ssh/id_rsa', 'secret.key'].map((path) => ({
+      path: join(process.cwd(), path),
+      kind: { type: 'update' },
+      diff: '+PRIVATE',
+    })),
+  }
+  data.add(item, messageOf(item, 'turn')!)
+  const packet = data.snapshot()
+  assert.deepEqual(
+    packet.checks.map((c) => [c.sslVerify?.action, c.sslVerify?.scope, c.sslVerify?.enabled]),
+    [
+      ['read', 'global', false],
+      ['set', 'local', true],
+      ['read', 'local', true],
+    ]
+  )
+  assert.deepEqual(
+    packet.changes.map((c) => c.path),
+    ['.gitignore']
+  )
+  assert.equal(packet.changes[0].file, 'present')
+  assert.equal(packet.coverage?.filteredCommands, 2)
+  assert.equal(packet.coverage?.filteredFiles, true)
+  assert.doesNotMatch(JSON.stringify(packet), /login|PRIVATE|https:|credential|\.ssh|\.env|secret\.key/)
+})
+test('exit status, quoted examples, incomplete and foreign output do not prove specific results', () => {
+  const data = new RunEvidence()
+  assert.equal(commandLabel("@'\ngit pull origin main\n'@ | node --input-type=module"), '')
+  run(data, 'tsc --noEmit\nWrite-Output ok')
+  run(data, 'npm run build', 'PRIVATE')
+  run(data, vite, output, { exitCode: 1, status: 'failed' })
+  run(data, 'node --test', summary, { outputTruncated: true })
+  run(data, 'node --test', summary, { cwd: join(process.cwd(), 'other') })
+  run(data, read + '\nWrite-Output "local true"', 'local true')
+  run(data, read, 'global false\nlocal true')
+  const [first, ...rows] = data.snapshot().checks
+  assert.equal(first.noEmit, 'invoked')
+  for (const c of rows) {
+    assert.equal(c.vite, undefined)
+    assert.equal(c.sslVerify?.enabled, undefined)
+    assert.deepEqual(c.counts, [])
+  }
+})
+test('ignore comparison and restart waiting are projected without paths or process IDs', () => {
+  const data = new RunEvidence()
+  run(
+    data,
+    "$matched = @(git check-ignore --no-index -- $excluded $ordinary)\nif(Compare-Object $excluded $matched){throw 'mismatch'}",
+    'git check-ignore: excluded 15 allowed 3'
+  )
+  run(
+    data,
+    "Write-Output ('scheduled PID 12345 active '+[bool]$monitor)",
+    'scheduled PID 12345 active True\nWaiting for this dashboard to finish its work.'
+  )
+  const packet = data.snapshot()
+  assert.deepEqual(packet.checks[0].ignored, { excluded: 15, allowed: 3 })
+  assert.equal(packet.checks[1].restartWaiting, true)
+  assert.doesNotMatch(JSON.stringify(packet), /12345|matched/)
+})
+test('a real local merge and matching main can resolve an inconclusive reviewer even without an approval event', () => {
+  const data = new RunEvidence(process.cwd(), 'codex')
+  const sha = 'a'.repeat(40)
+  const check = () =>
+    parseAssessment(
+      JSON.stringify({
+        basis: 'grounded',
+        sources: ['이력'],
+        findings: [],
+        summary: '검토',
+        verification: [
+          {
+            proof: 'merge',
+            target: sha,
+            criterion: 'main 병합',
+            evidence: '승인 기록 미포함',
+            state: 'unverified',
+          },
+        ],
+      }),
+      defaults,
+      'after',
+      '',
+      [],
+      data.snapshot().checks
+    )
+  run(data, 'git log -1 --format="%H %P" HEAD', sha + ' ' + 'b'.repeat(40) + ' ' + 'c'.repeat(40))
+  run(data, 'git push origin main', 'bbbbbbb..aaaaaaa  main -> main')
+  assert.equal(check().verification[0].state, 'unverified')
+  run(data, 'git ls-remote origin refs/heads/main', sha + '\trefs/heads/main')
+  assert.equal(check().verification[0].state, 'passed')
+  assert.deepEqual(data.snapshot().approvals, [])
+  assert.match(evidenceLines(data.snapshot()).join('\n'), /#2 git push.*origin main.*aaaaaaa/)
+  run(data, 'git push origin main', 'aaaaaaa..ddddddd  main -> main')
+  assert.equal(check().verification[0].state, 'unverified')
+})
+test('factual claims in the requested result survive filtering, not generic generation or execution notices', () => {
+  const facts = [
+    '첨부에 없는 업체가 전량 공급한다고 확정했다.',
+    '예산은 9억 원이다.',
+    '빌드 성공률이 98%로 향상됐다.',
+  ]
+  const events = [
+    '기존 테스트 113개 통과, 실패 0개',
+    '타입 검사 및 빌드 성공',
+    '대시보드 재시작 예약',
+    '다른 프로젝트 설정은 변경하지 않았습니다.',
+  ]
+  const answer = [...facts, ...events].join('\n')
+  const findings = [...facts, ...events, facts[0]].map((excerpt, i) => ({
+    code: 'ungrounded',
+    subject: i === facts.length + 3 ? 'operation' : 'claim',
+    detail: '원문에 없는 진술',
+    question: '출처를 확인할까요?',
+    options: [],
+    excerpt,
+  }))
+  const review = JSON.stringify({
+    summary: '검토',
+    basis: 'uncertain',
+    sources: [],
+    findings,
+    verification: [{ criterion: '보고서 작성', state: 'passed', evidence: '작업 결과' }],
+  })
+  const result = parseAssessment(review, defaults, 'after', answer)
+  assert.deepEqual(
+    result.findings.map((f) => f.excerpt),
+    facts
+  )
+  assert.deepEqual(parseAssessment(review, defaults, 'before', answer).findings, [])
+  assert.match(workerInstructions(defaults), /핵심 수치·인용·결론/)
+})

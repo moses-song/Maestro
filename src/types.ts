@@ -26,7 +26,7 @@ export const rules = {
   conflict: ['자료 충돌·최신본 불명', '프로젝트나 첨부 파일의 수치·버전·출처가 서로 다른 경우'],
   ungrounded: [
     '근거가 부족한 생성 내용',
-    '출처를 검증하지 못했거나 임의로 만든 수치·추론·창작을 포함한 경우',
+    '요청한 결과물의 핵심 수치·인용·결론을 근거 없이 사실로 단정한 경우',
   ],
   impact: ['되돌리기 어려운 작업', '삭제·배포·승인 범위 밖의 외부 전송·유료 실행 등 영향이 큰 경우'],
   privacy: ['민감정보 포함', '개인정보·비밀키·사내 제한 자료가 노출될 수 있는 경우'],
@@ -135,6 +135,7 @@ export type Task = {
   access?: Access
   approvalMode?: ApprovalMode
   approvalLog?: ApprovalRecord[]
+  stepRefs?: [turnId: string, itemId: string, step: number][]
   info?: string
   queued?: Prompt
   requestId?: string
@@ -184,6 +185,7 @@ export type Approval = {
 export type ResultLink = { source: string; path: string }
 export type FilePreview = { path: string; text?: string; image?: string; reason?: string }
 export type Message = {
+  step?: number
   paths?: string[]
   files?: ResultLink[]
   id: string
@@ -212,6 +214,7 @@ export type BoardState = {
   reviewEvidenceAvailable?: boolean
   gitReviewAvailable?: boolean
   scopedGitApprovalAvailable?: boolean
+  reviewTraceAvailable?: boolean
   approvalPolicyAvailable?: boolean
   desktop?: boolean
   demo?: boolean

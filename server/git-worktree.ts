@@ -131,7 +131,7 @@ export function pullVerdict(
 ): Pick<Verification, 'state' | 'evidence'> {
   const missing = (evidence: string) => ({ state: 'unverified' as const, evidence })
   const pull = checks.findLast((c) => /^git(?:\.exe)? pull\b/.test(c.command))
-  if (!pull?.update) return missing('이번 실행의 단독 git pull 결과가 없습니다.')
+  if (!pull?.update) return missing('검토 요약에서 단독 git pull의 결과를 확인할 수 없습니다.')
   const prefix = '#' + pull.step + ' ' + pull.command + ' · ' + gitDetails(pull)
   if (
     target &&

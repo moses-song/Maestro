@@ -481,13 +481,6 @@ dialog::backdrop {
   max-width: min(45vw, 320px);
   overflow-wrap: anywhere;
 }
-.rich mark,
-.finding mark {
-  color: #6e3b03;
-  background: #ffe8a2;
-  border-radius: 3px;
-  box-decoration-break: clone;
-}
 .finding blockquote {
   margin: 9px 0;
   padding: 9px 12px;

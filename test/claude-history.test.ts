@@ -281,12 +281,16 @@ test('recorded model names map to the choices in the model list', () => {
 test('a missing history folder leaves the board connected', async () => {
   assert.deepEqual(await new ClaudeHistory(join(tmpdir(), randomUUID())).list([]), [])
 })
-test('folder names follow the case on disk', { skip: process.platform === 'win32' }, (t) => {
-  const { cwd } = setup(t)
-  assert.equal(diskCase(cwd.replace(/project$/, 'PROJECT'), true), cwd)
-  assert.equal(diskCase(cwd, true), cwd)
-  assert.equal(diskCase(cwd + '/none', true), cwd + '/none')
-})
+test(
+  'folder names follow the case on disk',
+  { skip: process.platform === 'win32' && 'platform=win32' },
+  (t) => {
+    const { cwd } = setup(t)
+    assert.equal(diskCase(cwd.replace(/project$/, 'PROJECT'), true), cwd)
+    assert.equal(diskCase(cwd, true), cwd)
+    assert.equal(diskCase(cwd + '/none', true), cwd + '/none')
+  }
+)
 test('Windows conversations of an added project appear and continue from a copy', async (t) => {
   const s = setup(t)
   const first = s.addWindows([
