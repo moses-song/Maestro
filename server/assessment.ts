@@ -6,6 +6,7 @@ import {
   type Assessment,
   type Finding,
   fileRepair,
+  recheckOption,
   verificationLabels,
   type Settings,
   type Task,
@@ -123,7 +124,7 @@ export function parseAssessment(
           'unverified',
           unresolved.map((row) => '- ' + row.criterion + ' · ' + row.evidence).join('\n'),
           '비교하지 못한 파일의 지시 반영 여부를 다시 확인할까요?',
-          ['해당 파일만 다시 비교']
+          [recheckOption]
         )
       )
     }
@@ -144,7 +145,8 @@ export function assessmentPrompt(
   task: Task,
   request: string,
   files: FileReview,
-  settings: Settings
+  settings: Settings,
+  previousContext = task.work?.context
 ) {
   const before = stage === 'before'
   const keys = orderedRules(settings.checks).filter((k) => (before ? k !== 'validation' : k === 'validation'))
@@ -165,6 +167,7 @@ export function assessmentPrompt(
             '실행 후 5번만 검토한다. findings는 빈 배열이다. comparison은 Maestro가 이번에 생성·수정된 파일로 만든 비교표다. path는 프로젝트 상대 경로, before는 변경 전, after는 최종 내용이다. 신규 파일은 before가 없다.',
             '프로젝트 문맥(projectContext, previousContext, 기존 코드와 주변 줄)과 request를 기준으로 파일의 실제 변경이 지시를 반영했는지만 판단한다. 여러 파일이 함께 구현한 요구는 서로 연결해 본다. 보조 파일에 전체 요구를 각각 강요하지 않는다.',
             '비교표 경로를 그대로 path에 복사해 파일마다 verification 한 건만 작성한다. evidence는 지시와 대응되는 변경 부분 또는 구체적인 차이를 짧은 한국어로 설명한다. 원문 코드나 비밀값은 옮기지 않는다.',
+            '다시 비교하는 파일은 직전 업무 지시와 파일별 미판정 사유를 참고한다. 확인할 수 없으면 무엇이 보이지 않거나 모호한지 evidence에 구체적으로 남긴다.',
             '지시 반영은 passed, 지시와 명백히 충돌하면 failed, 해당 파일에 필요한 내용이 실제로 빠졌으면 missing이다. partial은 발췌 또는 가림을 뜻한다. 발췌만으로 판단 가능하면 판정하고 보이지 않는 부분을 누락으로 간주하지 않는다. after가 null이거나 지시 반영 여부를 판단할 수 없을 때만 unverified로 쓴다.',
             '답변 품질, 실행 여부, 화면 동작, 테스트·빌드, Git·배포, 비용·권한 기록은 검증 대상이 아니다. 실행 증빙이나 발췌 외 자료를 요구하지 않는다. 지시가 시험 코드 작성이라면 그 코드 내용만 본다.',
           ]
@@ -175,9 +178,10 @@ export function assessmentPrompt(
       title: task.title,
       reviewRules: keys.map(ruleTitle),
       request: reference ? request.slice(reference[0].length) : request,
-      previousContext: task.work?.context,
+      previousContext,
       ...(before ? { referenceQuestions: reference?.[1] } : {}),
       projectContext: compare ? files.projectContext : undefined,
+      recheck: compare ? files.recheck : undefined,
       comparison: compare ? files.comparison : [],
     }),
   ].join('\n')

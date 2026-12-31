@@ -46,6 +46,8 @@ export const fileRepair = {
   question: (criterion: string) => criterion + ' 항목을 보완하고 다시 확인할까요?',
   option: '보완 후 재검증',
 } as const
+export const recheckOption = '해당 파일만 다시 비교'
+export type RecheckFile = { path: string; kind: 'add' | 'update'; reason: string }
 export type Verification = {
   criterion: string
   state: keyof typeof verificationLabels
@@ -90,6 +92,7 @@ export const defaults: Required<Settings> = {
 export type Prompt = Options & {
   text: string
   editScope?: 'project' | string[]
+  recheck?: { only: boolean; targets: RecheckFile[] }
   after?: string
   attachments?: { name: string; text: string }[]
 }
@@ -213,6 +216,7 @@ export type BoardState = {
   fileReviewAvailable?: boolean
   scopedEditsAvailable?: boolean
   scopedRepairsAvailable?: boolean
+  fileRecheckAvailable?: boolean
   reviewTransferAvailable?: boolean
   reviewEvidenceAvailable?: boolean
   gitReviewAvailable?: boolean

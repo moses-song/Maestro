@@ -47,7 +47,7 @@ import {
 import { assessmentPrompt, issue, parseAssessment, workerInstructions } from './assessment.ts'
 import { queryLabel } from './approval-scope.ts'
 import { requestedEdits, requestedRepairs } from './edit-approval.ts'
-import type { FileReview } from './file-review.ts'
+import { appendRecheck, requestedRecheck, type Comparison, type FileReview } from './file-review.ts'
 import { RunEvidence, commandLabel } from './verification.ts'
 import { runClaude, claudeModels, claudeAlias } from './claude.ts'
 import type { ClaudeSessions } from './claude-history.ts'
@@ -144,6 +144,8 @@ export class Board {
   private tasks = new Map<string, Task>()
   private byThread = new Map<string, Task>()
   private runs = new Map<string, Run>()
+  // Pending excerpts are never serialized into a task, snapshot or report.
+  private rechecks = new WeakMap<Task, { rows: Comparison[]; request: string; context?: string }>()
   private unsubscribing = new Map<string, Promise<void>>()
   private projects = new Set<string>()
   private hidden = new Set<string>()
@@ -257,6 +259,7 @@ export class Board {
       fileReviewAvailable: true,
       scopedEditsAvailable: true,
       scopedRepairsAvailable: true,
+      fileRecheckAvailable: true,
       scopedReadsAvailable: true,
       focusedReviewAvailable: true,
       reviewTraceAvailable: true,
@@ -829,6 +832,26 @@ export class Board {
         `다른 창에서 진행 중인 ${agentNames[old.agent || 'codex']} 작업이 있습니다. 끝난 뒤 다시 보내세요.`
       )
     }
+    const retry = old?.work?.stage === 'before' ? old.queued?.recheck : requestedRecheck(old, job.text)
+    if (retry && old?.work && this.runtime) {
+      job.recheck = { ...retry, only: retry.only && !job.attachments?.length && !job.after }
+      if (job.recheck.only) {
+        // A comparison is not a new writing turn. Keep the original work and its other verdicts.
+        job.access = 'read-only'
+        Object.assign(old, {
+          queued: job,
+          requestId: randomUUID(),
+          status: 'waiting',
+          updated: Date.now(),
+          info: '파일 다시 비교 대기',
+          verified: false,
+          attention: false,
+        })
+        this.save()
+        this.pump()
+        return old.id
+      }
+    }
     const repairs = requestedRepairs(old, job.text)
     job.editScope = requestedEdits(
       job.text,
@@ -857,6 +880,9 @@ export class Board {
       // Preserve the reason for the selected correction as quoted data. Do not
       // feed reviewer text to the edit policy or turn it into a user instruction.
       const questions = [
+        ...old.findings
+          .filter((f) => !f.skipped && f.code === 'unverified')
+          .map((f) => '파일 미판정 사유(인용) · ' + f.detail.replace(/[\r\n]+/g, ' ')),
         ...repairs.map(
           (r) => '파일 검토 사유(인용) · ' + r.path + ' — ' + r.evidence.replace(/[\r\n]+/g, ' ')
         ),
@@ -896,6 +922,7 @@ export class Board {
     if (!old) this.unhide(t.cwd)
     // 실행 중인 업무가 숨은 채로 남지 않게 한다.
     this.hiddenTasks.delete(t.id)
+    if (!job.recheck) this.rechecks.delete(t)
     Object.assign(t, {
       requestId: randomUUID(),
       preferred: reservedAt && t.preferred ? t.preferred : optionsFor(job, this.models),
@@ -966,6 +993,7 @@ export class Board {
       info: done ? '검토 완료' : '직접 검토 요청',
       queued: undefined,
     })
+    if (done) this.rechecks.delete(t)
     if (done && this.releaseNext(t)) return
     this.save()
     this.pump()
@@ -1165,8 +1193,9 @@ export class Board {
     t.work!.stage = stage
     this.notify()
     let assessment: Assessment
+    const context = job.recheck?.only ? this.rechecks.get(t)?.context : t.work?.context
     try {
-      const prompt = assessmentPrompt(stage, t, run.input, files, settings)
+      const prompt = assessmentPrompt(stage, t, run.input, files, settings, context)
       const raw = await this.runtime!.inspect(choice, t.cwd, prompt, run.control.signal)
       assessment = parseAssessment(raw, settings, stage, files.comparison)
     } catch (e) {
@@ -1176,6 +1205,7 @@ export class Board {
         return true
       }
       t.findings = [
+        ...(job.recheck?.only ? (t.findings ?? []).filter((f) => f.code !== 'check') : []),
         issue(
           'check',
           '자동 판정 실패 · ' + errorText(e),
@@ -1191,13 +1221,26 @@ export class Board {
       return true
     }
     t.checking = false
-    if (stage === 'after')
+    if (stage === 'after') {
+      const rows = files.comparison.filter((_, i) => assessment.verification[i]?.state === 'unverified')
+      if (rows.length) this.rechecks.set(t, { rows, request: run.input, context })
+      else this.rechecks.delete(t)
+      if (job.recheck?.only) {
+        const revised = new Map(assessment.verification.map((row) => [row.criterion, row]))
+        assessment.verification = (t.work?.verification ?? []).map((row) => revised.get(row.criterion) ?? row)
+        assessment.sources = t.work?.sources ?? assessment.sources
+        assessment.findings = [
+          ...(t.findings ?? []).filter((f) => f.code !== 'unverified' && f.code !== 'check' && !f.skipped),
+          ...assessment.findings,
+        ]
+      }
       Object.assign(t.work!, {
         verification: assessment.verification,
         summary: assessment.summary,
         sources: assessment.sources,
         checkedBy: who,
       })
+    }
     t.findings = assessment.findings
     const first = t.findings[0]
     if (first) {
@@ -1222,6 +1265,17 @@ export class Board {
     const { task: t, job } = run
     dir(t.cwd)
     const checks = run.settings.checks ?? defaults.checks
+    if (job.recheck?.only && t.work) {
+      t.queued = undefined
+      // An explicit recheck applies only to the selected files, even if defaults changed in the queue.
+      run.settings.checks = ['validation']
+      const prior = this.rechecks.get(t)
+      run.input = prior?.request ?? t.work.prompt
+      const files: FileReview = { comparison: [] }
+      appendRecheck(t.cwd, files, job.recheck.targets, prior?.rows)
+      if (await this.assess(run, 'after', files)) return
+      return this.finish(run, run.settings.review === 'rules' ? 'done' : 'review', '파일 다시 비교 완료')
+    }
     if (
       this.runtime &&
       run.settings.review === 'rules' &&
@@ -1399,10 +1453,12 @@ export class Board {
         ]
         return this.finish(run, 'review', fallback.info, true)
       }
-      if (run.settings.review === 'rules' || run.job.reviewer) {
+      if (run.settings.review === 'rules' || run.job.reviewer || run.job.recheck) {
         const { recent, ...evidence } = run.activity.snapshot(run.diff, answer)
         t.work.reviewEvidence = evidence
-        const files = run.activity.compareFiles(evidence.changes)
+        const files = run.activity.compareFiles(evidence.changes, run.job.recheck?.targets)
+        if (run.job.recheck && (run.settings.checks ?? defaults.checks).includes('validation'))
+          appendRecheck(t.cwd, files, run.job.recheck.targets, this.rechecks.get(t)?.rows)
         if (files.comparison.length) {
           this.save()
           if (await this.assess(run, 'after', files)) return
@@ -1423,6 +1479,7 @@ export class Board {
   private finish(run: Run, status: Task['status'], info: string, attention = false) {
     const t = run.task
     if (this.runs.get(t.id) !== run) return
+    if (status !== 'review') this.rechecks.delete(t)
     if (this.runtime && status === 'done') {
       try {
         writeReport(t)

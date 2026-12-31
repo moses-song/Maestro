@@ -1,6 +1,7 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs'
 import { extname, join, resolve } from 'node:path'
 import type { ChangeEvidence } from '../src/review-evidence.ts'
+import { recheckOption, type Prompt, type RecheckFile, type Task } from '../src/types.ts'
 import { ordinaryContent } from './approval-scope.ts'
 import { sensitive } from './change-log.ts'
 import { answerRefs, projectFileState, projectPath, textTypes } from './result-files.ts'
@@ -13,8 +14,9 @@ export type Comparison = {
   partial: boolean
   note?: string
 }
-export type FileReview = { projectContext?: string; comparison: Comparison[] }
+export type FileReview = { projectContext?: string; comparison: Comparison[]; recheck?: RecheckFile[] }
 
+const tableLimit = 48000
 const limit = 512 * 1024
 const excluded = /^(?:Maestro|dist|build|coverage|target|release|checkpoints|__pycache__)\//i
 const protectedName =
@@ -57,7 +59,7 @@ function eligible(root: string, path: string) {
   )
 }
 
-type Version = { text: string | null; stamp: number; born: number }
+type Version = { text: string | null; stamp: number; born: number; reason?: string }
 function version(root: string, path: string): Version | undefined {
   if (!eligible(root, path)) return
   try {
@@ -69,8 +71,9 @@ function version(root: string, path: string): Version | undefined {
     const stat = lstatSync(file)
     if (!stat.isFile() || stat.nlink !== 1 || realpathSync.native(file) !== file) return
     const meta = { stamp: stat.mtimeMs, born: stat.birthtimeMs, text: null }
-    if (stat.size > limit || (path !== '.gitignore' && !textTypes.has(extname(path).slice(1).toLowerCase())))
-      return meta
+    if (stat.size > limit) return { ...meta, reason: '512 KiB를 넘는 파일이라 본문을 읽지 않았습니다.' }
+    if (path !== '.gitignore' && !textTypes.has(extname(path).slice(1).toLowerCase()))
+      return { ...meta, reason: '텍스트 비교를 지원하지 않는 파일 형식입니다.' }
     const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     try {
       const current = fstatSync(fd)
@@ -84,10 +87,11 @@ function version(root: string, path: string): Version | undefined {
         return
       const bytes = Buffer.alloc(stat.size + 1)
       if (readSync(fd, bytes) !== stat.size || fstatSync(fd).mtimeMs !== stat.mtimeMs) return
-      if (bytes.subarray(0, stat.size).includes(0)) return meta
+      if (bytes.subarray(0, stat.size).includes(0))
+        return { ...meta, reason: '이진 데이터가 포함되어 텍스트로 비교할 수 없습니다.' }
       return { ...meta, text: new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, stat.size)) }
     } catch {
-      return meta
+      return { ...meta, reason: '파일을 UTF-8 텍스트로 읽지 못했습니다.' }
     } finally {
       closeSync(fd)
     }
@@ -123,17 +127,27 @@ function excerpt(text: string, budget: number, centres: number[]) {
   return { text: value || safe.slice(0, budget), partial: true }
 }
 
+function readable(part: ReturnType<typeof excerpt> | null) {
+  if (
+    part &&
+    part.text.includes(masked) &&
+    !part.text
+      .replaceAll(masked, '')
+      .replace(/^\d+ \| /gm, '')
+      .trim()
+  )
+    return null
+  return part
+}
+
 function anchors(old: string | null, final: string, patch: string) {
   const before: number[] = [],
     after: number[] = []
-  for (const m of patch.matchAll(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/gm)) {
-    before.push(Number(m[1]) - 1)
-    after.push(Number(m[2]) - 1)
-    if (after.length === 30) break
-  }
+  const previous = old?.split(/\r?\n/) || []
+  const lines = final.split(/\r?\n/)
   if (old !== null) {
-    const a = old.split('\n'),
-      b = final.split('\n')
+    const a = previous,
+      b = lines
     let first = 0,
       endA = a.length - 1,
       endB = b.length - 1
@@ -145,15 +159,68 @@ function anchors(old: string | null, final: string, patch: string) {
     before.unshift(first, endA)
     after.unshift(first, endB)
   }
-  const lines = final.split('\n')
-  const touched = new Set(
-    patch
-      .split('\n')
-      .filter((s) => s.startsWith('+') && !s.startsWith('+++ '))
-      .map((s) => s.slice(1).trim())
-      .filter(Boolean)
-  )
-  for (let i = 0; i < lines.length && after.length < 60; i++) if (touched.has(lines[i].trim())) after.push(i)
+  // Use the coordinates of actual +/- lines, not the first occurrences of
+  // repeated strings such as "}" or "return". Check against the final files
+  // because incremental edit events can refer to an intermediate revision.
+  const removed: number[] = [],
+    inserted: number[] = []
+  let left = -1,
+    right = -1
+  for (const s of patch.split(/\r?\n/)) {
+    const header = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(s)
+    if (header) {
+      left = Number(header[1]) - 1
+      right = Number(header[2]) - 1
+      if (after.length < 32) {
+        before.push(left)
+        after.push(right)
+      }
+      continue
+    }
+    if (s.startsWith(' ')) {
+      left++
+      right++
+    }
+    if (s.startsWith('-') && left >= 0) {
+      if (previous[left] === s.slice(1) && s.slice(1).trim()) removed.push(left)
+      left++
+    }
+    if (s.startsWith('+') && right >= 0) {
+      if (lines[right] === s.slice(1) && s.slice(1).trim()) inserted.push(right)
+      right++
+    }
+  }
+  // Give new lines not present in the original a chance even with a stale patch.
+  if (old !== null) {
+    const known = new Set(previous.map((s) => s.trim()))
+    lines.forEach((s, i) => {
+      if (s.trim() && !known.has(s.trim())) inserted.push(i)
+    })
+  } else if (!inserted.length) {
+    // Some providers send only +/- lines, with neither hunk offsets nor a baseline.
+    const additions = new Set(
+      patch
+        .split(/\r?\n/)
+        .filter((s) => s.startsWith('+'))
+        .map((s) => s.slice(1).trim())
+    )
+    lines.forEach((s, i) => {
+      if (s.trim() && additions.has(s.trim())) inserted.push(i)
+    })
+  }
+  const priority = (indices: number[], source: string[]) => {
+    const unique = [...new Set(indices)].sort((a, b) => a - b)
+    const meaningful = unique.filter((i) => /[\p{L}\p{N}]/u.test(source[i]))
+    const changes = meaningful.length ? meaningful : unique
+    // Interleave distant hunks before filling in nearby lines.
+    const result: number[] = []
+    const stride = Math.max(1, Math.ceil(changes.length / 24))
+    for (let offset = 0; offset < stride && result.length < 512; offset++)
+      for (let i = offset; i < changes.length; i += stride) result.push(changes[i])
+    return result
+  }
+  before.unshift(...priority(removed, previous))
+  after.unshift(...priority(inserted, lines))
   return { before, after }
 }
 
@@ -189,14 +256,19 @@ export class FileReviewSession {
       this.originals.set(path, v)
     } else if (projectFileState(this.root, path) === 'absent') this.originals.set(path, null)
   }
-  compare(changes: ChangeEvidence[], patches: ReadonlyMap<string, string>, ranCommand = false): FileReview {
+  compare(
+    changes: ChangeEvidence[],
+    patches: ReadonlyMap<string, string>,
+    ranCommand = false,
+    recheck: RecheckFile[] = []
+  ): FileReview {
     const comparison: Comparison[] = []
-    const budget = Math.min(
-      6000,
-      Math.floor(
-        48000 / Math.max(1, changes.filter((c) => c.file === 'present' && c.kind !== 'delete').length)
-      )
+    // Reserve a share for prior unresolved paths even when the follow-up changes many files.
+    const paths = new Set(
+      changes.filter((c) => c.file === 'present' && c.kind !== 'delete').map((c) => c.path)
     )
+    for (const file of recheck) paths.add(file.path)
+    const budget = Math.min(6000, Math.floor(tableLimit / Math.max(1, paths.size)))
     for (const change of changes) {
       const { path, kind, from } = change
       if (change.file !== 'present' || kind === 'delete' || !eligible(this.root, path)) continue
@@ -224,22 +296,22 @@ export class FileReviewSession {
       const previous = original?.text ?? null
       const old = added ? null : (previous ?? (minus || null))
       const centres = anchors(previous, current.text || '', patch)
-      const before =
-        old === null ? null : excerpt(old, Math.floor(budget / 2), previous === null ? [] : centres.before)
+      const beforeBudget = Math.floor(
+        budget * (centres.after.length > centres.before.length * 2 ? 0.25 : 0.5)
+      )
+      const before = old === null ? null : excerpt(old, beforeBudget, previous === null ? [] : centres.before)
       const after =
         current.text === null
           ? null
-          : excerpt(current.text, budget - (before ? Math.floor(budget / 2) : 0), centres.after)
-      const unavailable =
-        after === null || (after.text.includes(masked) && !after.text.replaceAll(masked, '').trim())
+          : readable(excerpt(current.text, budget - (before?.text.length ?? 0), centres.after))
       comparison.push({
         path,
         kind: added ? 'add' : 'update',
         before: before?.text ?? null,
-        after: unavailable ? null : after.text,
-        partial: !!(before?.partial || after?.partial || (!added && previous === null) || unavailable),
-        note: unavailable
-          ? '보호된 내용, 파일 형식 또는 크기 때문에 본문 대조 불가'
+        after: after?.text ?? null,
+        partial: !!(before?.partial || after?.partial || (!added && previous === null) || !after),
+        note: !after
+          ? current.reason || '보호 처리 후 비교할 수 있는 본문이 남지 않았습니다.'
           : added || previous !== null
             ? undefined
             : minus
@@ -252,5 +324,78 @@ export class FileReviewSession {
       projectContext:
         comparison.length && !comparison.some((c) => c.path === 'README.md') ? this.context : undefined,
     }
+  }
+}
+
+// Only Maestro's original comparison paths can be retried. The reply selects
+// an existing finding; filenames in the reply are never used for file access.
+export function requestedRecheck(task: Task | null, text: string): Prompt['recheck'] {
+  const work = task?.work
+  if (!task || task.status !== 'review' || work?.stage !== 'after') return
+  const choice = task.findings?.find(
+    (f) => f.code === 'unverified' && !f.skipped && f.options?.includes(recheckOption)
+  )
+  if (!choice) return
+  const selection = choice.question + ' → ' + recheckOption
+  const only = text === selection || text === recheckOption
+  if (
+    !only &&
+    !text.split(/\r?\n/).some((line) => line.trim() === selection || line.startsWith(selection + ' '))
+  )
+    return
+  const targets: RecheckFile[] = []
+  for (const row of work.verification || []) {
+    if (row.state !== 'unverified') continue
+    const path = work.sources?.find((p) => row.criterion === '생성 · ' + p || row.criterion === '수정 · ' + p)
+    if (!path || !eligible(task.cwd, path)) continue
+    targets.push({ path, kind: row.criterion.startsWith('생성 · ') ? 'add' : 'update', reason: row.evidence })
+  }
+  if (targets.length) return { only, targets }
+}
+
+// Re-read the selected final files using the same path and content checks.
+// Previous sanitized excerpts live only in memory while a decision is pending.
+export function appendRecheck(
+  root: string,
+  files: FileReview,
+  targets: RecheckFile[],
+  prior: Comparison[] = []
+) {
+  files.recheck = targets
+  const pending = targets.filter((t) => !files.comparison.some((c) => c.path === t.path))
+  if (!pending.length) return
+  const used = files.comparison.reduce((sum, c) => sum + (c.before?.length ?? 0) + (c.after?.length ?? 0), 0)
+  const budget = Math.min(12000, Math.floor((tableLimit - used) / pending.length))
+  for (const { path, kind } of pending) {
+    const current = version(root, path)
+    const previous = prior.find((row) => row.path === path)
+    const old = previous?.before ?? null
+    const before = old && old.length > budget / 2 ? excerpt(old, Math.floor(budget / 2), []).text : old
+    const indices = Array.from(previous?.after?.matchAll(/^(\d+) \| /gm) ?? [], (m) => Number(m[1]) - 1)
+    const available = budget - (before?.length ?? 0)
+    const fresh =
+      current?.text == null || available < 128 ? null : readable(excerpt(current.text, available, indices))
+    const after = fresh?.text ?? null
+    const note =
+      after === null
+        ? !current
+          ? '파일이 없거나 안전한 일반 파일로 다시 읽을 수 없습니다.'
+          : current.reason ||
+            (available < 128 ? '비교표 용량이 부족합니다.' : '보호 처리 후 비교할 본문이 없습니다.')
+        : kind === 'update' && before === null
+          ? '변경 전 본문이 없어 현재 내용만 다시 비교합니다.'
+          : undefined
+    files.comparison.push({
+      path,
+      kind,
+      before,
+      after,
+      note,
+      partial: !!(note || fresh?.partial || (before !== null && (before !== old || previous?.partial))),
+    })
+  }
+  if (!files.projectContext && !files.comparison.some((c) => c.path === 'README.md')) {
+    const readme = version(root, 'README.md')
+    if (readme?.text) files.projectContext = safeExcerpt(readme.text).slice(0, 1600)
   }
 }

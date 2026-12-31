@@ -32,3 +32,14 @@ export function insideFence(text: string) {
 export function hasMarkdownTable(text: string) {
   return /^[^|\n]*\|[^\n]*\n[ \t]*\|?[ \t]*:?-+:?[ \t]*\|[ \t]*:?-+:?[ \t]*(?:\||$)/m.test(text)
 }
+
+// This only selects the initial layout. React Markdown + GFM parses the draft.
+export function hasMarkdown(text: string) {
+  return (
+    hasMarkdownTable(text) ||
+    /^ {0,3}(?:#{1,6}[ \t]+\S|[-+*][ \t]+\S|\d+[.)][ \t]+\S|>[ \t]?\S|\x60{3}|~{3}|(?:-{3,}|\*{3,}|_{3,}|={3,})[ \t]*$)/m.test(
+      text
+    ) ||
+    /(\*\*|__|~~|\x60)[^\n]+?\1|\[[^[\]\n]+\]\([^)]+\)|(?:^|\s)([*_])[^*_\n]+\2/.test(text)
+  )
+}

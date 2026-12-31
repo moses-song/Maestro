@@ -140,6 +140,143 @@ test('reviewer compares new content with attachments but raw code stays out of e
   assert.equal(board.snapshot().tasks.find((task) => task.id === id)?.stepRefs, undefined)
 })
 
+type ReviewPacket = {
+  request: string
+  previousContext: string
+  comparison: { path: string; after: string }[]
+  recheck: { path: string; reason: string }[]
+}
+
+test('recheck reads only unresolved files, retains the original request and does not start another worker', async (ctx) => {
+  const packets: ReviewPacket[] = []
+  const { board, cwd, calls } = await fixture(ctx, {
+    inspect: async (_, __, prompt) => {
+      const packet = JSON.parse(prompt.split('\n').at(-1)!)
+      packets.push(packet)
+      if (packets.length === 1)
+        return JSON.stringify({
+          ...JSON.parse(clear),
+          verification: [
+            { path: 'done.md', state: 'passed', evidence: '반영됨' },
+            { path: 'draft.md', state: 'unverified', evidence: '표 끝이 보이지 않음' },
+          ],
+        })
+      return fileVerdict(prompt)
+    },
+  })
+  board.configure({ ...defaults, checks: ['validation'] })
+  const input = { ...job, cwd, access: 'workspace-write', text: '일정과 금액 표를 작성해 줘' }
+  const id = board.enqueue({ ...input, attachments: [{ name: '표.txt', text: '신청 금액 32만 원' }] })
+  await flush()
+  const task = board.get(id)
+  changed(board, id, cwd, 'done.md', '기존 통과 항목')
+  changed(board, id, cwd, 'draft.md', '중간 줄\n'.repeat(1700) + '마지막 줄')
+  complete(board, id, '두 파일을 작성했습니다.')
+  await flush()
+  const choice = task.findings![0]
+  assert.equal(choice.code, 'unverified')
+  assert.match(choice.detail, /표 끝이 보이지 않음/)
+  const old = task.work
+  writeFileSync(join(cwd, 'draft.md'), '최종 줄\n'.repeat(1700) + '특정 본문')
+  board.enqueue({ ...input, id, text: choice.question + ' → ' + choice.options[0] })
+  await flush()
+  assert.equal(calls.filter((c) => c.method === 'turn/start').length, 1)
+  assert.equal(packets.length, 2)
+  assert.deepEqual(
+    packets[1].comparison.map((r) => r.path),
+    ['draft.md']
+  )
+  assert.match(packets[1].comparison[0].after, /특정 본문/)
+  assert.ok(packets[1].comparison[0].after.length > 6000)
+  assert.match(packets[1].recheck[0].reason, /표 끝이 보이지 않음/)
+  assert.equal(packets[1].request, packets[0].request)
+  assert.match(packets[1].request, /32만 원/)
+  assert.equal(task.status, 'done')
+  assert.equal(task.work, old)
+  assert.deepEqual(
+    task.work?.verification?.map((v) => v.state),
+    ['passed', 'passed']
+  )
+  assert.equal(task.work?.verification?.[0].evidence, '반영됨')
+  assert.doesNotMatch(
+    JSON.stringify(board.snapshot()) + readFileSync(task.reports![0].path, 'utf8'),
+    /특정 본문|중간 줄|기존 통과 항목/
+  )
+})
+
+test('recheck retains unrelated failures, even when a reviewer disconnects and retries', async (ctx) => {
+  let n = 0
+  const { board, cwd, calls } = await fixture(ctx, {
+    inspect: async (_, __, prompt) => {
+      if (++n === 1)
+        return JSON.stringify({
+          ...JSON.parse(clear),
+          verification: [{ path: 'bad.md', state: 'missing', evidence: '기한 누락' }],
+        })
+      if (n === 2) throw Error('offline')
+      return fileVerdict(prompt)
+    },
+  })
+  board.configure({ ...defaults, checks: ['validation'] })
+  const input = { ...job, cwd, access: 'workspace-write' }
+  const id = board.enqueue(input)
+  await flush()
+  changed(board, id, cwd, 'bad.md')
+  changed(board, id, cwd, 'unknown.md')
+  complete(board, id, '결과')
+  await flush()
+  const task = board.get(id)
+  for (let attempt = 0; attempt < 2; attempt++) {
+    assert.equal(task.findings?.find((f) => f.code === 'unverified')?.options[0], '해당 파일만 다시 비교')
+    board.enqueue({ ...input, id, text: '해당 파일만 다시 비교' })
+    await flush()
+  }
+  assert.equal(calls.filter((c) => c.method === 'turn/start').length, 1)
+  assert.equal(task.status, 'review')
+  assert.deepEqual(
+    task.findings?.map((f) => f.code),
+    ['validation']
+  )
+  assert.deepEqual(
+    task.work?.verification?.map((row) => row.state),
+    ['missing', 'passed']
+  )
+})
+
+test('additional instructions keep the prior recheck reason and compare new changes alongside the requested file', async (ctx) => {
+  const packets: ReviewPacket[] = []
+  const { board, cwd, calls } = await fixture(ctx, {
+    inspect: async (_, __, prompt) => {
+      packets.push(JSON.parse(prompt.split('\n').at(-1)!))
+      return packets.length === 1 ? clear : fileVerdict(prompt)
+    },
+  })
+  board.configure({ ...defaults, checks: ['validation'] })
+  const input = { ...job, cwd, access: 'workspace-write', text: '문서 작성' }
+  const id = board.enqueue(input)
+  await flush()
+  changed(board, id, cwd, 'draft.md', '일정 정리')
+  complete(board, id, '작성')
+  await flush()
+  const choice = board.get(id).findings![0]
+  board.enqueue({
+    ...input,
+    id,
+    text: choice.question + ' → ' + choice.options[0] + ' -> 왜 미판정인지 확인하고 입력창도 바꿔줘',
+  })
+  await flush()
+  const worker = calls.findLast((c) => c.method === 'turn/start')!.params.input[0].text
+  assert.match(worker, /파일 미판정 사유.*draft.md.*일치하는 판정이 없/)
+  assert.match(worker, /입력창도 바꿔줘/)
+  changed(board, id, cwd, 'editor.ts', '새 입력창')
+  complete(board, id, '변경')
+  await flush()
+  assert.deepEqual(packets[1].comparison.map((c) => c.path).sort(), ['draft.md', 'editor.ts'])
+  assert.equal(packets[1].recheck[0].path, 'draft.md')
+  assert.match(packets[1].previousContext, /문서 작성/)
+  assert.equal(board.get(id).status, 'done')
+})
+
 test('step lookup joins completion order with the correct turn, not the display index', async () => {
   const { board, rpc } = fake()
   await board.connect()

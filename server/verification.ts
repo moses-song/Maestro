@@ -1,7 +1,7 @@
 import { stripVTControlCharacters } from 'node:util'
 import { resolve } from 'node:path'
 import type { Payload } from './codex.ts'
-import type { Message, Verification } from '../src/types.ts'
+import type { Message, RecheckFile, Verification } from '../src/types.ts'
 import type { CommandEvidence, ReviewEvidence } from '../src/review-evidence.ts'
 import { ChangeLog } from './change-log.ts'
 import { gitObservation } from './git-observations.ts'
@@ -64,8 +64,10 @@ export class RunEvidence {
   captureFile(path: unknown) {
     this.files?.capture(path)
   }
-  compareFiles(changes: ReviewEvidence['changes']): FileReview {
-    const result = this.files?.compare(changes, this.log.patches, this.ranCommand) ?? { comparison: [] }
+  compareFiles(changes: ReviewEvidence['changes'], recheck?: RecheckFile[]): FileReview {
+    const result = this.files?.compare(changes, this.log.patches, this.ranCommand, recheck) ?? {
+      comparison: [],
+    }
     this.files = undefined
     this.log.patches.clear()
     return result
@@ -203,20 +205,20 @@ export function verificationFor(raw: unknown, comparison: Comparison[]): Verific
   const rows = Array.isArray(raw) ? raw : []
   // Only Maestro can select verification targets. Unrelated or old proof rows
   // from a model must never add a new condition to this task.
-  return comparison.map(({ path, after, note, kind }): Verification => {
+  return comparison.map(({ path, after, note, kind, partial }): Verification => {
     const matches = rows.filter((row) => row?.path === path)
     const row = matches.length === 1 ? matches[0] : undefined
     const criterion = (kind === 'add' ? '생성' : '수정') + ' · ' + path
     const evidence = typeof row?.evidence === 'string' ? safeExcerpt(row.evidence.trim()).slice(0, 800) : ''
-    if (after !== null && evidence && ['passed', 'failed', 'missing', 'unverified'].includes(row?.state))
-      return { criterion, state: row.state, evidence }
-    return {
-      criterion,
-      state: 'unverified',
-      evidence:
-        after === null
-          ? note || '파일 내용을 읽을 수 없습니다.'
-          : '검토자가 이 파일의 지시 반영 여부를 설명하지 않았습니다.',
-    }
+    const unknown = (reason: string): Verification => ({ criterion, state: 'unverified', evidence: reason })
+    if (after === null) return unknown(note || '현재 파일 본문을 읽을 수 없습니다.')
+    if (!matches.length) return unknown('검토 응답에 이 파일 경로와 일치하는 판정이 없습니다.')
+    if (matches.length > 1) return unknown('검토 응답에 같은 파일의 판정이 여러 건 있습니다.')
+    if (!['passed', 'failed', 'missing', 'unverified'].includes(row?.state))
+      return unknown('검토 응답에 유효한 판정 상태가 없습니다.')
+    if (!evidence) return unknown('검토 응답에서 이 파일의 판정 사유가 비어 있습니다.')
+    if (row.state === 'unverified' && partial)
+      return unknown(evidence + ' · ' + (note || '일부 내용만 전달됨'))
+    return { criterion, state: row.state, evidence }
   })
 }
