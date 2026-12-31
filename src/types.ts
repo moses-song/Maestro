@@ -42,6 +42,10 @@ export const verificationLabels = {
   missing: '반영 누락',
   unverified: '비교 확인 필요',
 } as const
+export const fileRepair = {
+  question: (criterion: string) => criterion + ' 항목을 보완하고 다시 확인할까요?',
+  option: '보완 후 재검증',
+} as const
 export type Verification = {
   criterion: string
   state: keyof typeof verificationLabels
@@ -208,6 +212,7 @@ export type MemoryInfo = {
 export type BoardState = {
   fileReviewAvailable?: boolean
   scopedEditsAvailable?: boolean
+  scopedRepairsAvailable?: boolean
   reviewTransferAvailable?: boolean
   reviewEvidenceAvailable?: boolean
   gitReviewAvailable?: boolean
