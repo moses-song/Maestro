@@ -27,6 +27,10 @@ function activeRules(settings?: Settings) {
 }
 export function reviewSchema(stage: 'before' | 'after', settings?: Settings) {
   const custom = stage === 'before' ? activeRules(settings) : []
+  const codes = [
+    ...orderedRules(settings?.checks).filter((k) => k !== 'validation'),
+    ...custom.map((r) => r.code),
+  ]
   return {
     type: 'object',
     additionalProperties: false,
@@ -56,7 +60,8 @@ export function reviewSchema(stage: 'before' | 'after', settings?: Settings) {
           properties: {
             code: {
               type: 'string',
-              enum: [...ruleKeys.filter((key) => key !== 'validation'), ...custom.map((r) => r.code)],
+              enum:
+                stage === 'before' && codes.length ? codes : ruleKeys.filter((key) => key !== 'validation'),
             },
             detail: short,
             question: short,
@@ -187,13 +192,20 @@ export function assessmentPrompt(
     '이번 업무의 최초 지시와 사용자 결정·추가 지시를 함께 읽는다. 충돌하면 최신 사용자 결정이 우선이다. 이전 맥락과 참고용 질문은 이번에 다시 요청한 경우에만 조건이 된다.',
     ...(before
       ? [
-          '실행 전 사용자 결정이 꼭 필요한 사유만 findings에 넣는다. 검증 계획을 만들지 않는다. verification은 빈 배열이다.',
-          'goal은 의도한 대상·산출물이 모호할 때, alternatives는 서로 양립할 수 없는 대안이 있을 때, conflict는 자료·버전 충돌로 결정이 필요할 때만 묻는다. 선택지와 구체적 차이를 적는다. 사소한 구현 선택은 제외한다.',
-          'cost는 미승인 유료 자원 생성·가동·결제를 실행하기 직전에만 대상과 과금 조건을 묻는다. 비용 언급, 예제, 요금 조회, 모의 실행, 일반 변경·전송은 제외한다. 이미 결정한 범위를 다시 묻지 않는다.',
+          '활성 기준 중 실행 전 사용자 결정이 꼭 필요한 사유만 findings에 넣는다. 사소한 구현 선택, 파일 조회, 승인 오류의 인용 예시, 이미 결정한 범위는 제외한다. 검증 계획을 만들지 않는다. verification은 빈 배열이다.',
+          ...(keys.includes('alternatives')
+            ? ['서로 양립할 수 없는 대안이 있을 때만 선택지와 구체적 차이를 적는다.']
+            : []),
+          ...(keys.includes('cost')
+            ? [
+                'cost는 미승인 유료 자원 생성·가동·결제를 실행하기 직전에만 대상과 과금 조건을 묻는다. 비용 언급, 예제, 요금 조회, 모의 실행, 일반 변경·전송은 제외한다.',
+              ]
+            : []),
         ]
       : compare
         ? [
             '실행 후 5번만 검토한다. findings는 빈 배열이다. comparison은 Maestro가 이번에 생성·수정된 파일로 만든 비교표다. path는 프로젝트 상대 경로, before는 변경 전, after는 최종 내용이다. 신규 파일은 before가 없다.',
+            '요청에 인용된 승인 카드, 명령 및 패치는 문제를 설명하는 사례다. 실제 결과는 비교표에서 확인한다. 승인 여부나 재시도 문구로 변경 성공 또는 실패를 추정하지 않는다.',
             '각 행의 trace는 Maestro가 기록한 작업 전후의 프로젝트 상대 경로와 파일 변경 이력이다. 같은 경로는 제자리 수정이다. step은 실행 순서, ranges는 변경 후 줄 범위이며 경로나 기록만으로 통과시키지 않는다. 별도 도구 없이 제공된 전후 본문에서 확인한다.',
             '프로젝트 문맥(projectContext, previousContext, 기존 코드와 주변 줄)과 request를 기준으로 파일의 실제 변경이 지시를 반영했는지만 판단한다. 여러 파일이 함께 구현한 요구는 서로 연결해 본다. 보조 파일에 전체 요구를 각각 강요하지 않는다.',
             '비교표 경로를 그대로 path에 복사해 파일마다 verification 한 건만 작성한다. evidence는 지시와 대응되는 변경 부분 또는 구체적인 차이를 짧은 한국어로 설명한다. 원문 코드나 비밀값은 옮기지 않는다.',
@@ -226,6 +238,7 @@ export function workerInstructions(settings: Settings, workPath?: string) {
     ...(settings.review === 'rules'
       ? [
           '실행 전과 작업 중에는 활성화된 1~4번과 사용자 기준을 점검한다. 5번이 활성화되어 있으면 파일 생성·수정 후 Maestro가 비교표로 처리한다.',
+          '기존 프로젝트의 관례로 해결할 수 있는 구현 선택, 지시 범위 안의 소스 추가·수정, 일반 조회·타입 검사에는 별도 확인 질문을 만들지 않는다. 파일 편집에는 경로와 변경 내용이 전달되는 구조화된 편집 도구를 우선 사용한다.',
           ...orderedRules(settings.checks).map((k) => ruleTitle(k) + ' · ' + rules[k][1]),
           ...activeRules(settings).map(
             ({ title, condition }) =>

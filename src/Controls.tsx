@@ -22,6 +22,7 @@ import {
   agentNames,
   defaults,
   customRuleLimits,
+  minimalChecks,
   type CustomRule,
   ruleKeys,
   ruleTitle,
@@ -478,6 +479,30 @@ export function SettingsForm({
               </section>
             )}
             <section className="rule-list">
+              {form.review === 'rules' && (
+                <>
+                  <div className="row">
+                    <strong>기본 기준</strong>
+                    <button
+                      type="button"
+                      className="secondary"
+                      onClick={() => set({ ...form, checks: [...minimalChecks] })}
+                    >
+                      최소 검토
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary"
+                      onClick={() => set({ ...form, checks: [...ruleKeys] })}
+                    >
+                      전체 선택
+                    </button>
+                  </div>
+                  <p>
+                    최소 검토는 추가 비용과 파일 변경 검증만 켭니다. 내 검토 기준과 실행 권한은 유지됩니다.
+                  </p>
+                </>
+              )}
               {ruleKeys.map((k) => (
                 <label key={k}>
                   <input
@@ -591,6 +616,8 @@ export function SettingsForm({
                 <div className="policy-guide">
                   <strong>대신 승인</strong>
                   <span>
+                    {state.scopedChecksAvailable &&
+                      '수정 지시에 필요한 소스·테스트 추가와 확인된 TypeScript 타입 검사 · '}
                     {state.customRulesAvailable &&
                       '로컬 Maestro 상태·스킬, 개발 도구 버전과 파일 목록 정렬 · '}
                     {state.scopedEditsAvailable

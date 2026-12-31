@@ -15,6 +15,22 @@ function instructions(text: string) {
     .trim()
 }
 
+// A pasted approval card is evidence, not a list of files the user wants
+// edited. Keep the user's comments after the card, including follow-up
+// directions on the same line as a question.
+function withoutApprovalExamples(text: string) {
+  return text
+    .replace(
+      /^(?:[a-z]:[\\/][^.\r\n]*\r?\n)?"[^"\r\n]*[\\/](?:pwsh|powershell)\.exe"[ \t]+-NoProfile[ \t]+-Command[ \t]+(?:'[^']*'|"(?:[^"\\]|\\[\s\S])*")+[ \t]*\r?$/gim,
+      ''
+    )
+    .replace(
+      /^(?:update|add|delete)\r?\n(?:[a-z]:[\\/]|\/)[^\r\n]*\r?\n[\s\S]*?(?=^[ \t]*(?:[-=]>|→|⇒|요청 설명 ·)|$(?![\s\S]))/gim,
+      ''
+    )
+    .replace(/^[ \t]*요청 설명 ·[^\r\n]*$/gm, '')
+}
+
 // Only a decision for an outstanding validation row can supply a file name.
 // The source list comes from Maestro's comparison table, never from reviewer prose.
 export function requestedRepairs(task: Task | null, text: string) {
@@ -54,7 +70,7 @@ export function requestedRepairs(task: Task | null, text: string) {
 const stop =
   /(?:수정|편집|변경|교체|바꾸|건드리|고치|작성|적용|작업|구현|반영|보완)(?:은|는|을|를|도)?\s*(?:하?지\s*(?:마|말|않)|금지|없이|중단|보류|그만)|(?:조회|분석|확인|검토|설명|제안|읽기|계획)만|읽기\s*전용|\b(?:do not|don't|never|no edits?|read.only|only (?:read|review|explain)|stop editing)\b/i
 const ko =
-  /(?:(?:수정|변경|편집|보완|업데이트|반영|구현|개선|추가|적용|교체|리팩[터토]링|패치)(?:을|를)?\s*(?:해라?|하라|하세요|바랍니다|부탁(?:해|합니다|드립니다)?|(?:하고|한\s*(?:후|뒤))\s*(?:다시\s*)?(?:재?검증|확인)해)|바꿔|고쳐|고치세요)(?:\s*(?:줘요?|주(?:세요|십시오)|놔|둬))?(?:[.!。,\s]|$)/
+  /(?:(?:수정|정정|변경|편집|보완|업데이트|반영|구현|개선|추가|적용|교체|리팩[터토]링|패치)(?:을|를)?\s*(?:해라?|하라|하세요|하도록\s*해|바랍니다|부탁(?:해|합니다|드립니다)?|(?:하고|한\s*(?:후|뒤))\s*(?:다시\s*)?(?:재?검증|확인)해)|바꿔|고쳐|고치세요)(?:\s*(?:줘요?|주(?:세요|십시오)|놔|둬))?(?:[.!。,\s]|$)/
 const en = /^\s*(?:please\s+)?(?:edit|modify|update|fix|change|patch|implement|refactor|revise)\s+\S/i
 const example = /[?？]|예를\s*들어|(?:해라?|해줘|바꿔|고쳐)\s*(?:등의|같은|라는|라고)/
 
@@ -75,12 +91,15 @@ function barePath(line: string) {
 }
 
 export function requestedEdits(text: string, previous?: Scope): Scope {
-  const request = instructions(text)
-    .replace(/^(.*?)→[ \t]*/gm, (_, left: string) => (barePath(left) ? left.trim() + ' ' : ''))
+  const request = instructions(withoutApprovalExamples(text))
+    .replace(/^(.*?)(?:→|⇒|[-=]>)[ \t]*/gm, (_, left: string) =>
+      barePath(left) || !/[?？]/.test(left) ? left.trim() + ' ' : ''
+    )
     .replace(/“([^”\n]*)”|‘([^’\n]*)’|(["'\x60])([^\n]*?)\3/g, (_, a, b, _quote, c) => {
       const value = a ?? b ?? c
       return /\.[a-z][a-z0-9]{0,11}$/i.test(value) ? '"' + value + '"' : ' '
     })
+    .replace(/([?？])[ \t]+/g, '$1\n')
   const targets = new Set<string>()
   const excluded = new Set<string>()
   const listed: string[] = []
@@ -134,6 +153,7 @@ export function fileApproval(task: Task, changes: unknown, scope: Scope) {
   if (task.access !== 'workspace-write' || !Array.isArray(changes) || !changes.length || changes.length > 32)
     return
   let edited = false
+  let createdSource = false
   for (const c of changes) {
     if (
       !onlyKeys(c, ['path', 'kind', 'diff']) ||
@@ -144,7 +164,12 @@ export function fileApproval(task: Task, changes: unknown, scope: Scope) {
       return
     if (onlyKeys(c.kind, ['type']) && c.kind.type === 'add') {
       if (Array.isArray(scope) && !matches(scope, task.cwd, c.path)) return
-      if (!ordinaryContent(c.diff) || !inProject(task.cwd, c.path, 'new')) return
+      if (!ordinaryContent(c.diff)) return
+      if (!inProject(task.cwd, c.path, 'new')) {
+        if (!matches(scope, task.cwd, c.path) || !c.diff.trim() || !inProject(task.cwd, c.path, 'newSource'))
+          return
+        createdSource = true
+      }
       continue
     }
     if (
@@ -162,7 +187,9 @@ export function fileApproval(task: Task, changes: unknown, scope: Scope) {
     if (!ordinaryContent(additions.map((line) => line.slice(1)).join('\n'))) return
     edited = true
   }
-  return edited
-    ? '이번 업무에서 요청한 작업 폴더 안의 파일 수정을 한 번 허용합니다.'
-    : '기존 파일을 덮어쓰지 않고 새 텍스트 문서를 만듭니다.'
+  return createdSource
+    ? '이번 수정 지시 범위에서 기존 파일을 덮어쓰지 않고 프로젝트 소스·테스트 파일을 추가합니다.'
+    : edited
+      ? '이번 업무에서 요청한 작업 폴더 안의 파일 수정을 한 번 허용합니다.'
+      : '기존 파일을 덮어쓰지 않고 새 텍스트 문서를 만듭니다.'
 }

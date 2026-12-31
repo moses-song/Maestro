@@ -1,4 +1,4 @@
-import type { JSONContent } from '@tiptap/core'
+import { Extension, textInputRule, type JSONContent } from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
 import { TaskItem, TaskList } from '@tiptap/extension-list'
 import { TableKit } from '@tiptap/extension-table'
@@ -6,7 +6,19 @@ import { MarkdownManager } from '@tiptap/markdown'
 import { hasMarkdown } from './markdown-table.ts'
 
 export const promptLimit = 32000
+// Input rules only run on typing. Keep pasted code, restored drafts and
+// Markdown code spans/blocks literal, and allow Backspace to undo the rule.
+const arrows = Extension.create({
+  name: 'promptArrows',
+  addInputRules() {
+    return [
+      textInputRule({ find: /(?<![-=])->$/, replace: '→' }),
+      textInputRule({ find: /(?<![-=])=>$/, replace: '⇒' }),
+    ]
+  },
+})
 export const extensions = [
+  arrows,
   StarterKit.configure({
     trailingNode: false,
     underline: false,

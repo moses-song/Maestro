@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { approvalLookup, decideApproval } from '../server/approvals.ts'
 import { queryLabel } from '../server/approval-scope.ts'
+import { typecheckPlan } from '../server/typecheck-approval.ts'
 import { ready } from '../server/desktop.ts'
 import type { Task } from '../src/types.ts'
 import { fake } from './fixture.ts'
@@ -66,7 +67,9 @@ function workspace(ctx: TestContext) {
     const params = { command, cwd, itemId: 'request', ...extra }
     const plan = decideApproval(t, method, params)!
     const lookup = await approvalLookup(rpc, t, params, plan)
-    return lookup ? decideApproval(t, method, params, undefined, undefined, lookup.git)! : plan
+    return lookup
+      ? decideApproval(t, method, params, undefined, undefined, lookup.git, lookup.typecheck)!
+      : plan
   }
   return { cwd, decide, t }
 }
@@ -184,6 +187,64 @@ test(
     assert.equal((await decide(wrapped(read.replace('http://127.0.0.1:4317', origin)))).action, 'allow')
     const other = origin.endsWith(':4317') ? read.replace('4317', '4318') : read
     assert.equal((await decide(wrapped(other))).action, 'ask')
+  }
+)
+
+test(
+  'a type check needs the exact guarded invocation and a successful local binary lookup',
+  { skip: !windows },
+  async (ctx) => {
+    const { cwd, t, decide } = workspace(ctx)
+    const script = [
+      "$work=[IO.Path]::GetFullPath('Maestro\\지금_업무\\work')",
+      '$env:TEMP=$work',
+      '$env:TMP=$work',
+      "$env:NODE_DISABLE_COMPILE_CACHE='1'",
+      '$OutputEncoding=[Text.UTF8Encoding]::new($false)',
+      "$prev=[IO.Path]::GetFullPath('Maestro\\이전_업무\\work')",
+      "$runtime=Join-Path $prev 'inline-node\\node.exe'",
+      "if((Get-AuthenticodeSignature -FilePath $runtime).Status -ne 'Valid'){throw 'runtime signature'}",
+      '& $runtime node_modules/typescript/bin/tsc --noEmit',
+    ].join('\n')
+    const command = powershell + "'" + script.replace(/'([^']*)'/g, "'\"'$1'\"'") + "'"
+    const params = { itemId: 'a', command, cwd }
+    const method = 'item/commandExecution/requestApproval'
+    const proven = (command: string) =>
+      decideApproval(t, method, { ...params, command }, undefined, undefined, undefined, command)!
+    assert.equal(proven(command).action, 'ask')
+    t.access = 'workspace-write'
+    assert.equal(decideApproval(t, method, params)?.verifyTypecheck, true)
+    assert.equal(proven(command).action, 'allow')
+    assert.equal((await decide(command)).action, 'ask')
+    mkdirSync(join(cwd, 'Maestro', '지금_업무', 'work'), { recursive: true })
+    const folder = join(cwd, 'Maestro', '이전_업무', 'work', 'inline-node')
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(join(folder, 'node.exe'), 'invalid')
+    writeFileSync(
+      join(cwd, 'tsconfig.json'),
+      JSON.stringify({ include: ['src'], compilerOptions: { noEmit: true } })
+    )
+    assert.equal((await decide(command, { reason: 'runtime signature valid' })).action, 'ask')
+    assert.equal((await decide(command, { verifiedTypecheck: command })).action, 'ask')
+    assert.equal(
+      decideApproval(t, method, params, undefined, undefined, undefined, command + ' ')?.action,
+      'ask'
+    )
+    for (const line of [
+      script.replace('TEMP', 'PATH'),
+      script.replace('이전_업무', '..'),
+      script.replace('inline-node', '..'),
+      script.replace('node.exe', 'other.exe'),
+      script.replace('-ne', '-eq'),
+      script.replace('--noEmit', '--noEmit false'),
+      script.replace('bin/tsc', 'bin/other'),
+      script + '; Get-Content .env',
+      script + ' --generateTrace out',
+      script.replace('throw', 'Write-Output'),
+    ]) {
+      assert.equal(typecheckPlan(wrapped(line)), undefined)
+      assert.equal(proven(wrapped(line)).action, 'ask')
+    }
   }
 )
 

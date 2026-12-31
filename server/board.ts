@@ -274,6 +274,7 @@ export class Board {
       fileRecheckAvailable: true,
       fileTraceAvailable: true,
       customRulesAvailable: true,
+      scopedChecksAvailable: true,
       scopedReadsAvailable: true,
       focusedReviewAvailable: true,
       reviewTraceAvailable: true,
@@ -1479,7 +1480,7 @@ export class Board {
         ]
         return this.finish(run, 'review', fallback.info, true)
       }
-      const { recent, ...evidence } = run.activity.snapshot(run.diff, answer)
+      const { recent, ...evidence } = run.activity.snapshot(run.diff, answer, run.items)
       if (run.job.access === 'workspace-write') {
         t.work.fileLog = writeLocations(t.cwd, evidence.changes)
       }
@@ -1649,9 +1650,17 @@ export class Board {
     } else if (method === 'item/commandExecution/outputDelta') {
       run.activity.appendOutput(run.items.get(p.itemId), p.delta)
     } else if (method === 'item/started' || method === 'item/completed') {
-      const item = p.item
-      if (method === 'item/completed') run.items.delete(item.id)
-      else if (tid && tid === run.turn && ['fileChange', 'commandExecution'].includes(item.type)) {
+      let item = p.item
+      if (method === 'item/completed') {
+        const started = run.items.get(item.id)
+        run.items.delete(item.id)
+        if (item.type === 'fileChange' && !item.changes?.length) {
+          // A retry may report only the terminal status for the original item.
+          if (item.status !== 'completed' || started?.type !== 'fileChange' || !started.changes?.length)
+            return
+          item = { ...item, changes: started.changes }
+        }
+      } else if (tid && tid === run.turn && ['fileChange', 'commandExecution'].includes(item.type)) {
         if (item.type === 'fileChange' && Array.isArray(item.changes))
           for (const change of item.changes) run.activity.captureFile(change?.path)
         // Keep full structured changes while pending. Display strings are truncated.
@@ -1738,7 +1747,15 @@ export class Board {
         if (run.cancelling || t.checking || p.turnId !== run.turn) return this.rpc.respond(id, plan.no)
         const checked =
           evidence &&
-          decideApproval(t, method, p, run.items.get(p.itemId), evidence.registration, evidence.git)
+          decideApproval(
+            t,
+            method,
+            p,
+            run.items.get(p.itemId),
+            evidence.registration,
+            evidence.git,
+            evidence.typecheck
+          )
         this.applyDecision(run, id, p, checked || plan)
       })
       return
@@ -1752,7 +1769,11 @@ export class Board {
     command?: string,
     itemId?: string
   ) {
-    run.activity.approval({ kind: plan.kind, result, command: command || undefined }, itemId)
+    run.activity.approval(
+      { kind: plan.kind, result, command: command || undefined },
+      itemId,
+      itemId ? run.items.get(itemId) : undefined
+    )
     const entry = { at: Date.now(), kind: plan.kind, result, reason: plan.risk }
     // Store only fixed explanations, never command arguments, credentials or plugin payloads.
     run.task.approvalLog = [entry, ...(run.task.approvalLog || [])].slice(0, 20)

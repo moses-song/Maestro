@@ -72,7 +72,8 @@ function ordinaryText(path: string, stat: Stats) {
 export function inProject(
   root: string,
   value: unknown,
-  kind: 'read' | 'list' | 'listing' | 'new' | 'either' | 'metadata' | 'folder' | 'exists' | 'edit'
+  kind:
+    'read' | 'list' | 'listing' | 'new' | 'newSource' | 'either' | 'metadata' | 'folder' | 'exists' | 'edit'
 ) {
   if (typeof value !== 'string' || !value || value.length > 2048 || value !== value.trim()) return false
   if (root === parse(root).root || root === homedir() || !isAbsolute(root)) return false
@@ -108,7 +109,7 @@ export function inProject(
   try {
     if (realpathSync.native(root) !== root) return false
     let path = root
-    const fresh = kind === 'new'
+    const fresh = kind === 'new' || kind === 'newSource'
     for (const part of fresh ? parts.slice(0, -1) : parts) {
       path = join(path, part)
       const entry = lstatSync(path, { throwIfNoEntry: false })
@@ -120,7 +121,17 @@ export function inProject(
     }
     if (fresh) {
       return (
-        /\.(?:md|txt)$/i.test(target) &&
+        (kind === 'newSource'
+          ? /^(?:src|server|tests?|lib|app|components)$/i.test(parts[0]) &&
+            parts.length > 1 &&
+            /\.(?:[jt]sx?|[cm]js|css|vue|svelte|py|rs|go|java|cs|cpp|h)$/i.test(target) &&
+            !/(?:^|[.\/\\])(?:config|setup|conftest|sitecustomize|usercustomize|__init__|build)\./i.test(
+              rel
+            ) &&
+            !/(?:^|[.\/\\_-])(?:secrets?|credentials?|password|tokens?|api[_-]?key|비밀번호)(?:[.\/\\_-]|$)/i.test(
+              rel
+            )
+          : /\.(?:md|txt)$/i.test(target)) &&
         !instructions.test(basename(target)) &&
         !lstatSync(target, { throwIfNoEntry: false }) &&
         lstatSync(path).isDirectory()
@@ -139,7 +150,7 @@ export function inProject(
 
 // Parse only a small grammar of complete, literal commands. Codex commandActions
 // and the assistant's stated reason are display hints, never evidence of safety.
-function literalBody(raw: string, inspection = false) {
+export function literalBody(raw: string, inspection = false) {
   if (
     raw.length > 4096 ||
     /[\x00-\x09\x0b\x0c\x0e-\x1f\x7f!^#?~\x60\u2028\u2029]|\r(?!\n)/.test(raw) ||

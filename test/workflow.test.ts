@@ -13,7 +13,7 @@ import {
 import { tmpdir } from 'node:os'
 import { resolve, join } from 'node:path'
 import { Board, type Runtime } from '../server/board.ts'
-import { defaults, ruleKeys, ruleTitle } from '../src/types.ts'
+import { defaults, ruleKeys, ruleTitle, minimalChecks } from '../src/types.ts'
 import { parseAssessment, issue } from '../server/assessment.ts'
 import { requestedRepairs } from '../server/edit-approval.ts'
 import { fake, complete, flush, job } from './fixture.ts'
@@ -449,6 +449,72 @@ test('interrupted work or a service restart leaves the follow-up parked for the 
   complete(board, id, '', 'interrupted')
   assert.equal(board.get(id).next?.paused, true)
   assert.equal(calls.filter((c) => c.method === 'turn/start').length, 1)
+})
+
+test('minimal review uses cost before work and compares actual retry outputs even with incomplete events', async (ctx) => {
+  const packets: ReturnType<typeof JSON.parse>[] = []
+  const { board, cwd } = await fixture(ctx, {
+    inspect: async (_, __, prompt, ___, schema) => {
+      packets.push({
+        ...JSON.parse(prompt.split('\n').at(-1)!),
+        codes: schema.properties.findings.items.properties.code.enum,
+      })
+      return fileVerdict(prompt)
+    },
+  })
+  board.configure({ ...defaults, checks: minimalChecks })
+  mkdirSync(join(cwd, 'server'))
+  writeFileSync(join(cwd, 'server', 'assessment.ts'), 'const old = true')
+  const id = board.enqueue({
+    ...job,
+    cwd,
+    access: 'workspace-write',
+    approvalMode: 'delegate',
+    text: '검토 조건을 수정하여 간단한 작업은 대신 승인되도록 정정하라.',
+  })
+  await flush()
+  const t = board.get(id)
+  assert.deepEqual(packets[0].codes, ['cost'])
+  const base = { threadId: t.threadId, turnId: t.lastTurn }
+  const propose = (n: number, path: string, type: string, diff: string) => {
+    const itemId = 'file-' + n
+    board.event('item/started', {
+      ...base,
+      item: { id: itemId, type: 'fileChange', changes: [{ path, kind: { type }, diff }] },
+    })
+    board.request(n, 'item/fileChange/requestApproval', {
+      ...base,
+      itemId,
+      cwd,
+      reason: 'command failed; retry without sandbox?',
+    })
+    assert.equal(board.live(id).approvals.length, 0)
+    return itemId
+  }
+  const update = propose(10, 'server/assessment.ts', 'update', '-const old = true\n+const draft = true')
+  writeFileSync(join(cwd, 'server', 'assessment.ts'), 'const final = true')
+  board.event('item/completed', {
+    ...base,
+    item: { id: update, type: 'fileChange', status: 'completed', changes: [] },
+  })
+  propose(11, 'server/inspection.ts', 'add', 'initial proposal')
+  const source = '// sample\n'.repeat(360) + 'export const inspect = true\n' + '// more\n'.repeat(430)
+  writeFileSync(join(cwd, 'server', 'inspection.ts'), source)
+  propose(12, 'server/unused.ts', 'add', 'not executed')
+  complete(board, id)
+  await flush()
+  assert.equal(t.status, 'done')
+  assert.deepEqual(packets[1].reviewRules, [ruleTitle('validation')])
+  assert.deepEqual(
+    packets[1].comparison.map((c: { path: string }) => c.path),
+    ['server/assessment.ts', 'server/inspection.ts']
+  )
+  assert.equal(packets[1].comparison[0].before, 'const old = true')
+  assert.equal(packets[1].comparison[0].after, 'const final = true')
+  assert.equal(packets[1].comparison[1].after, source)
+  assert.equal(packets[1].comparison[1].trace.baseline, 'new')
+  assert.doesNotMatch(JSON.stringify(packets[1]), /initial proposal|const draft|unused\.ts/)
+  assert.doesNotMatch(JSON.stringify(board.snapshot()), /const final = true|export const inspect/)
 })
 
 test('enabled questions apply before execution and cost questions are not repeated afterwards', () => {
