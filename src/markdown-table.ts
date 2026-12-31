@@ -18,22 +18,11 @@ export function clipboardTable(text: string) {
   return result.join('\n')
 }
 
-export function insideFence(text: string) {
-  let fence = ''
-  for (const line of text.split('\n')) {
-    const match = /^ {0,3}(\x60{3,}|~{3,})(.*)$/.exec(line)
-    if (!match) continue
-    if (!fence) fence = match[1]
-    else if (match[1].startsWith(fence) && !match[2].trim()) fence = ''
-  }
-  return !!fence
-}
-
 export function hasMarkdownTable(text: string) {
   return /^[^|\n]*\|[^\n]*\n[ \t]*\|?[ \t]*:?-+:?[ \t]*\|[ \t]*:?-+:?[ \t]*(?:\||$)/m.test(text)
 }
 
-// This only selects the initial layout. React Markdown + GFM parses the draft.
+// Plain prompts, including file paths and review choices, must round trip literally.
 export function hasMarkdown(text: string) {
   return (
     hasMarkdownTable(text) ||

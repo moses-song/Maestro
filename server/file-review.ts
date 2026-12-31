@@ -1,6 +1,6 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs'
 import { extname, join, resolve } from 'node:path'
-import type { ChangeEvidence } from '../src/review-evidence.ts'
+import type { ChangeEvidence, FileTrace } from '../src/review-evidence.ts'
 import { recheckOption, type Prompt, type RecheckFile, type Task } from '../src/types.ts'
 import { ordinaryContent } from './approval-scope.ts'
 import { sensitive } from './change-log.ts'
@@ -13,6 +13,7 @@ export type Comparison = {
   after: string | null
   partial: boolean
   note?: string
+  trace?: FileTrace
 }
 export type FileReview = { projectContext?: string; comparison: Comparison[]; recheck?: RecheckFile[] }
 
@@ -26,11 +27,13 @@ const masked = '[보호 내용 제외]'
 // Project source is untrusted data. Suppress sensitive lines before shortening
 // anything so that the tail of a private value cannot become a new excerpt.
 export function safeExcerpt(text: string) {
+  // Keep physical line numbers stable for locating patch ranges after redaction.
+  const redact = (s: string) => masked + '\n'.repeat(s.split('\n').length - 1)
   const safe = text
-    .replace(/-----BEGIN [\w ]*PRIVATE KEY-----[\s\S]*?(?:-----END [\w ]*PRIVATE KEY-----|$)/gi, masked)
+    .replace(/-----BEGIN [\w ]*PRIVATE KEY-----[\s\S]*?(?:-----END [\w ]*PRIVATE KEY-----|$)/gi, redact)
     .replace(
       /(?:password|secret|token|api[_-]?key|authorization|private[_-]?key)["']?\s*[:=][ \t]*\r?\n[^\n]*/gi,
-      masked
+      redact
     )
   return safe
     .split(/\r?\n/)
@@ -57,6 +60,28 @@ function eligible(root: string, path: string) {
     !excluded.test(path) &&
     !/[\x7f\u202a-\u202e\u2066-\u2069]/.test(path)
   )
+}
+
+function location(root: string, change: ChangeEvidence, baseline: FileTrace['baseline']): FileTrace {
+  return {
+    beforePath:
+      baseline === 'new' ? null : change.from && eligible(root, change.from) ? change.from : change.path,
+    afterPath: change.path,
+    baseline,
+    firstStep: change.firstStep,
+    step: change.step,
+    lines: change.lines,
+  }
+}
+
+// Disabling a model review must not erase the local history of file writes.
+// A result link alone is not evidence that a file was written.
+export function writeLocations(root: string, changes: ChangeEvidence[]): FileTrace[] {
+  return changes.flatMap((c) => {
+    if (c.file !== 'present' || c.kind === 'linked' || c.kind === 'delete' || !eligible(root, c.path))
+      return []
+    return [location(root, c, c.kind === 'add' ? 'new' : 'unknown')]
+  })
 }
 
 type Version = { text: string | null; stamp: number; born: number; reason?: string }
@@ -100,12 +125,66 @@ function version(root: string, path: string): Version | undefined {
   }
 }
 
-// Keep nearby unchanged lines as project context. Prioritize actual edits over
-// the beginning of a long file, including edits in several distant hunks.
-function excerpt(text: string, budget: number, centres: number[]) {
+// Small edits should not spend the same share of the review as a new test suite.
+// Reserve a minimum for each path (including rechecks), then weight both sides by
+// the amount actually edited. The combined body limit does not grow with file count.
+function budgets(paths: Set<string>, patches: ReadonlyMap<string, string>) {
+  const sizes = new Map<string, { before: number; after: number }>()
+  let total = 0
+  for (const path of paths) {
+    let before = 0,
+      after = 0
+    for (const line of (patches.get(path) ?? '').split('\n')) {
+      if (line.startsWith('-') && !line.startsWith('--- ')) before += line.length
+      if (line.startsWith('+') && !line.startsWith('+++ ')) after += line.length
+    }
+    const scale = Math.min(1, 10000 / Math.max(1, before + after))
+    sizes.set(path, { before: before * scale, after: after * scale })
+    total += (before + after) * scale
+  }
+  const count = Math.max(1, paths.size)
+  const reserve = Math.min(900, tableLimit / count / 2)
+  const share = Math.min(1, (tableLimit - count * reserve) / Math.max(total, 1))
+  const base = (tableLimit - share * total) / count
+  return (path: string) => {
+    const { before, after } = sizes.get(path)!
+    const size = base + share * (before + after)
+    const budget = Math.floor(Math.min(Math.max(6000, before + after + 1500), 12000, size))
+    return { budget, beforeBudget: Math.floor((budget * (base / 2 + share * before)) / size) }
+  }
+}
+
+type Range = [number, number]
+function groups(indices: number[]) {
+  const ranges: Range[] = []
+  for (const line of [...new Set(indices)].sort((a, b) => a - b)) {
+    const last = ranges.at(-1)
+    if (last && line <= last[1] + 4) last[1] = line
+    else ranges.push([line, line])
+  }
+  return ranges
+}
+
+// Read contiguous edits from the verified file body, never from untrusted patch text.
+// Retain assertions, expected values and punctuation together when the hunk fits.
+function excerpt(text: string, budget: number, centres: number[], ranges: Range[] = []) {
   const safe = safeExcerpt(text)
   if (safe.length <= budget) return { text: safe, partial: safe.includes(masked) }
   const lines = safe.split('\n')
+  if (ranges.length && ranges.length <= 80) {
+    for (const margin of [2, 1, 0]) {
+      const chunks: string[] = []
+      let length = 0
+      for (const [first, last] of ranges) {
+        const start = Math.max(0, first - margin)
+        const block = start + 1 + ' | ' + lines.slice(start, last + 1 + margin).join('\n')
+        length += block.length + 1
+        if (length > budget) break
+        chunks.push(block)
+      }
+      if (chunks.length === ranges.length) return { text: chunks.join('\n'), partial: true }
+    }
+  }
   const selected = new Set<number>()
   let used = 0
   const include = (i: number) => {
@@ -221,7 +300,7 @@ function anchors(old: string | null, final: string, patch: string) {
   }
   before.unshift(...priority(removed, previous))
   after.unshift(...priority(inserted, lines))
-  return { before, after }
+  return { before, after, removed: groups(removed), inserted: groups(inserted) }
 }
 
 // No directory crawl. Keep bounded, per-run originals only for named targets
@@ -268,7 +347,7 @@ export class FileReviewSession {
       changes.filter((c) => c.file === 'present' && c.kind !== 'delete').map((c) => c.path)
     )
     for (const file of recheck) paths.add(file.path)
-    const budget = Math.min(6000, Math.floor(tableLimit / Math.max(1, paths.size)))
+    const allocation = budgets(paths, patches)
     for (const change of changes) {
       const { path, kind, from } = change
       if (change.file !== 'present' || kind === 'delete' || !eligible(this.root, path)) continue
@@ -296,16 +375,27 @@ export class FileReviewSession {
       const previous = original?.text ?? null
       const old = added ? null : (previous ?? (minus || null))
       const centres = anchors(previous, current.text || '', patch)
-      const beforeBudget = Math.floor(
-        budget * (centres.after.length > centres.before.length * 2 ? 0.25 : 0.5)
-      )
-      const before = old === null ? null : excerpt(old, beforeBudget, previous === null ? [] : centres.before)
+      const { budget, beforeBudget } = allocation(path)
+      const before =
+        old === null
+          ? null
+          : excerpt(old, beforeBudget, previous === null ? [] : centres.before, centres.removed)
       const after =
         current.text === null
           ? null
-          : readable(excerpt(current.text, budget - (before?.text.length ?? 0), centres.after))
+          : readable(
+              excerpt(current.text, budget - (before?.text.length ?? 0), centres.after, centres.inserted)
+            )
       comparison.push({
         path,
+        trace: {
+          ...location(
+            this.root,
+            change,
+            added ? 'new' : previous !== null ? 'captured' : minus ? 'removed' : 'unknown'
+          ),
+          ranges: centres.inserted.slice(0, 32).map(([a, b]) => [a + 1, b + 1]),
+        },
         kind: added ? 'add' : 'update',
         before: before?.text ?? null,
         after: after?.text ?? null,
@@ -348,7 +438,13 @@ export function requestedRecheck(task: Task | null, text: string): Prompt['reche
     if (row.state !== 'unverified') continue
     const path = work.sources?.find((p) => row.criterion === '생성 · ' + p || row.criterion === '수정 · ' + p)
     if (!path || !eligible(task.cwd, path)) continue
-    targets.push({ path, kind: row.criterion.startsWith('생성 · ') ? 'add' : 'update', reason: row.evidence })
+    const trace = work.fileLog?.find((f) => f.afterPath === path)
+    targets.push({
+      path,
+      kind: row.criterion.startsWith('생성 · ') ? 'add' : 'update',
+      reason: row.evidence,
+      ...(trace ? { trace } : {}),
+    })
   }
   if (targets.length) return { only, targets }
 }
@@ -366,15 +462,35 @@ export function appendRecheck(
   if (!pending.length) return
   const used = files.comparison.reduce((sum, c) => sum + (c.before?.length ?? 0) + (c.after?.length ?? 0), 0)
   const budget = Math.min(12000, Math.floor((tableLimit - used) / pending.length))
-  for (const { path, kind } of pending) {
+  for (const { path, kind, trace } of pending) {
     const current = version(root, path)
     const previous = prior.find((row) => row.path === path)
     const old = previous?.before ?? null
     const before = old && old.length > budget / 2 ? excerpt(old, Math.floor(budget / 2), []).text : old
-    const indices = Array.from(previous?.after?.matchAll(/^(\d+) \| /gm) ?? [], (m) => Number(m[1]) - 1)
+    const record: FileTrace = trace ??
+      previous?.trace ?? {
+        beforePath: kind === 'add' ? null : path,
+        afterPath: path,
+        baseline: kind === 'add' ? 'new' : 'unknown',
+      }
+    const spans: Range[] = (record?.ranges ?? []).map(([a, b]) => [a - 1, b - 1])
+    const indices = [
+      ...spans.flatMap(([a, b]) => [a, b]),
+      ...Array.from(previous?.after?.matchAll(/^(\d+) \| /gm) ?? [], (m) => Number(m[1]) - 1),
+    ]
     const available = budget - (before?.length ?? 0)
+    const lineCount = current?.text?.split('\n').length ?? 0
     const fresh =
-      current?.text == null || available < 128 ? null : readable(excerpt(current.text, available, indices))
+      current?.text == null || available < 128
+        ? null
+        : readable(
+            excerpt(
+              current.text,
+              available,
+              indices,
+              spans.filter(([, b]) => b < lineCount)
+            )
+          )
     const after = fresh?.text ?? null
     const note =
       after === null
@@ -387,6 +503,7 @@ export function appendRecheck(
           : undefined
     files.comparison.push({
       path,
+      trace: record,
       kind,
       before,
       after,

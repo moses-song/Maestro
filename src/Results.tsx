@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { evidenceLines } from './review-evidence.ts'
+import { evidenceLines, traceLine } from './review-evidence.ts'
 import { FileCheck2, Trash2, ClipboardCopy, AlertTriangle, CheckCircle2 } from 'lucide-react'
 import { api, dt, usePending, type Report } from './common.tsx'
 import { bytes } from './Controls.tsx'
@@ -224,7 +224,8 @@ export function Findings({
   const rows = t.work?.verification || []
   const packet = t.work?.reviewEvidence
   const evidence = packet ? evidenceLines(packet) : []
-  if (!reviewing && !rows.length && !evidence.length) return null
+  const log = t.work?.fileLog || []
+  if (!reviewing && !rows.length && !evidence.length && !log.length) return null
   return (
     <div className="findings">
       {!!rows.length && (
@@ -244,6 +245,16 @@ export function Findings({
               </div>
             </div>
           ))}
+        </details>
+      )}
+      {!!log.length && (
+        <details className="verification review-record">
+          <summary>작업 전후 경로 · 파일 {log.length}개</summary>
+          <ul>
+            {log.map((file) => (
+              <li key={file.afterPath}>{traceLine(file)}</li>
+            ))}
+          </ul>
         </details>
       )}
       {packet && !!evidence.length && (

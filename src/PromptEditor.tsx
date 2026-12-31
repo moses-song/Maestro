@@ -1,19 +1,13 @@
-import {
-  memo,
-  useDeferredValue,
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type ComponentPropsWithRef,
-} from 'react'
-import { Columns2, Eye, PencilLine } from 'lucide-react'
+import { memo, useLayoutEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
+import { Editor } from '@tiptap/core'
+import { Slice } from '@tiptap/pm/model'
+import { EditorState, TextSelection } from '@tiptap/pm/state'
+import { extensions, literalPrompt, parsePrompt, promptLimit, promptText } from './prompt-markdown.ts'
 import Markdown, { defaultUrlTransform } from 'react-markdown'
 import gfm from 'remark-gfm'
 import type { Message } from './types.ts'
 import { fileFor, InlineFile } from './FileLinks.tsx'
-import { clipboardTable, hasMarkdown, hasMarkdownTable, insideFence } from './markdown-table.ts'
+import { clipboardTable, hasMarkdown } from './markdown-table.ts'
 
 export const RichText = memo(
   ({ text, files, prompt = false }: { text: string; files?: Message['files']; prompt?: boolean }) => (
@@ -54,145 +48,230 @@ export const RichText = memo(
     </div>
   )
 )
-type EditorProps = Omit<ComponentPropsWithRef<'textarea'>, 'value' | 'onChange'> & {
-  value: string
-  onValue: (value: string) => void
+type EditorProps = {
+  ref?: Ref<HTMLElement>
+  id?: string
   label?: string
+  'aria-label'?: string
+  placeholder: string
+  disabled?: boolean
+  value: string
+  onValue: (text: string) => void
+  onSend?: () => void
 }
-const layouts = [
-  ['source', '원문', PencilLine],
-  ['split', '함께 보기', Columns2],
-  ['preview', '미리보기', Eye],
-] as const
-type Layout = (typeof layouts)[number][0]
 
-export function PromptEditor({ value, onValue, label, ...props }: EditorProps) {
-  const [layout, setLayout] = useState<Layout>()
-  const area = useRef<HTMLDivElement>(null)
-  const preview = useRef<HTMLDivElement>(null)
-  const previewId = useId()
-  const [converted, setConverted] = useState<{ before: string; after: string }>()
-  const draft = useDeferredValue(value)
-  const mode = !value.trim() ? 'source' : (layout ?? (hasMarkdown(draft) ? 'split' : 'source'))
-  // Sending a message clears the controlled value outside this component.
-  useEffect(() => {
-    if (!value) {
-      setLayout(undefined)
-      setConverted(undefined)
+function documentFor(editor: Editor, text: string) {
+  try {
+    const doc = editor.schema.nodeFromJSON(parsePrompt(text))
+    doc.check()
+    return doc
+  } catch {
+    return editor.schema.nodeFromJSON(literalPrompt(text))
+  }
+}
+
+function pasteText(editor: Editor, text: string) {
+  const { state, view } = editor
+  const { $from } = state.selection
+  if (
+    $from.parent.type.spec.code ||
+    editor.isActive('code') ||
+    (!text.includes('\n') && !hasMarkdown(text))
+  ) {
+    view.dispatch(state.tr.insertText(text).scrollIntoView())
+    return
+  }
+  const doc = documentFor(editor, text)
+  const inline = doc.childCount === 1 && doc.firstChild?.type.name === 'paragraph'
+  const fragment = inline ? doc.firstChild!.content : doc.content
+  const tr = state.tr.replaceSelection(new Slice(fragment, 0, 0))
+  // Keep the source of an intact paste, including path separators, table spacing
+  // and code fences. Edits after the paste serialize the updated document.
+  if (editor.isEmpty && $from.depth === 1 && $from.parent.type.name === 'paragraph')
+    tr.setMeta('promptSource', text)
+  view.dispatch(tr.scrollIntoView())
+}
+
+function nextParagraph(editor: Editor) {
+  const { $from } = editor.state.selection
+  const fence = /^(`{3}|~{3})([\w+-]*)$/.exec($from.parent.textContent)
+  if (fence && $from.parent.type.name === 'paragraph' && $from.parentOffset === $from.parent.content.size) {
+    editor
+      .chain()
+      .deleteRange({ from: $from.start(), to: $from.end() })
+      .setCodeBlock({ language: fence[2] })
+      .run()
+    return
+  }
+  for (let depth = $from.depth; depth > 0; depth--) {
+    if ($from.node(depth).type.name === 'tableRow') {
+      const table = $from.node(depth - 1)
+      if ($from.node(depth) === table.lastChild && !$from.node(depth).textContent && table.childCount > 1) {
+        // Leave the table on an empty final row, just like an empty list item.
+        const { state, view } = editor
+        const tr = state.tr.delete($from.before(depth), $from.after(depth))
+        const end = tr.mapping.map($from.after(depth - 1))
+        tr.insert(end, state.schema.nodes.paragraph.create())
+        view.dispatch(tr.setSelection(TextSelection.create(tr.doc, end + 1)).scrollIntoView())
+        return
+      }
+      // Place the caret in the first paragraph of the row just inserted.
+      editor
+        .chain()
+        .addRowAfter()
+        .setTextSelection($from.after(depth) + 3)
+        .run()
+      return
     }
-  }, [value])
-  function syncScroll() {
-    const input = area.current?.querySelector('textarea')
-    const panel = preview.current
-    if (!input || !panel || mode !== 'split') return
-    const distance = input.scrollHeight - input.clientHeight
-    if (distance > 0)
-      panel.scrollTop = (input.scrollTop / distance) * (panel.scrollHeight - panel.clientHeight)
   }
-  useLayoutEffect(syncScroll, [draft, mode])
-  function switchTo(next: Layout) {
-    setLayout(next)
-    requestAnimationFrame(() => {
-      if (next === 'preview') preview.current?.focus({ preventScroll: true })
-      else area.current?.querySelector('textarea')?.focus({ preventScroll: true })
+  // Use the editor's contextual Enter (lists, empty item, quote, code, heading).
+  editor.commands.enter()
+}
+
+export function PromptEditor(props: EditorProps) {
+  const host = useRef<HTMLDivElement>(null)
+  const instance = useRef<Editor | null>(null)
+  const latest = useRef(props)
+  const sentValue = useRef<string | undefined>(undefined)
+  const [converted, setConverted] = useState<{ previous: EditorState; raw: string }>()
+  const [pasteError, setPasteError] = useState('')
+  useLayoutEffect(() => {
+    latest.current = props
+  })
+  useLayoutEffect(() => {
+    const editor = new Editor({
+      element: host.current!,
+      extensions,
+      injectCSS: false,
+      enablePasteRules: false,
+      editorProps: {
+        attributes: { class: 'rich prompt-input', role: 'textbox', 'aria-multiline': 'true' },
+        handleDOMEvents: {
+          paste(view, event) {
+            if (!view.editable) return false
+            event.preventDefault()
+            const raw = event.clipboardData?.getData('text/plain').replace(/\r\n?/g, '\n')
+            if (!raw) return true
+            if (raw.length > promptLimit) {
+              setPasteError('붙여 넣을 내용이 32,000자를 넘습니다. 나누어 입력해 주세요.')
+              return true
+            }
+            const previous = view.state
+            const table =
+              editor.isActive('codeBlock') || editor.isActive('code') || editor.isActive('table')
+                ? undefined
+                : clipboardTable(raw)
+            pasteText(editor, table ?? raw)
+            if (table) setConverted({ previous, raw })
+            return true
+          },
+          drop(_view, event) {
+            // Never insert arbitrary HTML/files from a drag into the prompt.
+            event.preventDefault()
+            return true
+          },
+        },
+      },
+      onUpdate: ({ editor, transaction }) => {
+        const text = transaction.getMeta('promptSource') ?? promptText(editor.getJSON())
+        sentValue.current = text
+        setPasteError('')
+        setConverted(undefined)
+        latest.current.onValue(text)
+      },
     })
-  }
-  function change(text: string) {
-    onValue(text)
+    instance.current = editor
+    return () => {
+      editor.destroy()
+      instance.current = null
+      sentValue.current = undefined
+    }
+  }, [])
+  useImperativeHandle(props.ref, () => instance.current!.view.dom, [])
+  useLayoutEffect(() => {
+    const editor = instance.current!
+    if (props.value === sentValue.current) return
+    // Draft restore, review choice insertion and successful submission are
+    // external changes. Reset undo history so a sent prompt cannot reappear.
+    const doc = documentFor(editor, props.value)
+    editor.view.updateState(
+      EditorState.create({
+        doc,
+        plugins: editor.state.plugins,
+        selection: TextSelection.atEnd(doc),
+      })
+    )
+    sentValue.current = props.value
     setConverted(undefined)
-  }
+    setPasteError('')
+  }, [props.value])
+  useLayoutEffect(() => {
+    const editor = instance.current!
+    editor.setEditable(!props.disabled, false)
+    const el = editor.view.dom
+    if (props.id) el.id = props.id
+    el.setAttribute('aria-label', props.label || props['aria-label'] || '업무 지시')
+    el.setAttribute('aria-disabled', String(!!props.disabled))
+    el.setAttribute('aria-placeholder', props.placeholder)
+  }, [props.id, props.label, props['aria-label'], props.placeholder, props.disabled])
+  const tooLong = props.value.length > promptLimit
   return (
-    <div className="md-editor">
-      <div className="md-tools">
-        {label ? <label htmlFor={props.id}>{label}</label> : <span>Markdown</span>}
-        {converted && converted.after === value && (
-          <button
-            type="button"
-            onClick={() => {
-              change(converted.before)
-              switchTo('source')
-            }}
-          >
-            표 변환 취소
-          </button>
-        )}
-        <div role="group" aria-label="Markdown 표시 방식" className="md-layouts">
-          {layouts.map(([id, title, Icon]) => (
-            <button
-              key={id}
-              type="button"
-              aria-pressed={mode === id}
-              disabled={id !== 'source' && !value.trim()}
-              aria-controls={mode !== 'source' ? previewId : undefined}
-              onClick={() => switchTo(id)}
-            >
-              <Icon size={14} aria-hidden="true" />
-              {title}
-            </button>
-          ))}
-        </div>
-      </div>
-      <div
-        ref={area}
-        className={mode === 'preview' ? 'md-body md-only' : 'md-body md-' + mode}
-        onKeyDown={(e) => {
-          if (e.key === 'Escape' && mode === 'preview') {
-            e.preventDefault()
-            e.stopPropagation()
-            switchTo('split')
-          }
-        }}
-      >
-        <textarea
-          {...props}
-          tabIndex={mode === 'preview' ? -1 : props.tabIndex}
-          onFocus={(e) => {
-            if (mode === 'preview') setLayout('split')
-            props.onFocus?.(e)
+    <div
+      className="prompt-editor"
+      data-empty={!props.value}
+      onKeyDownCapture={(event) => {
+        const editor = instance.current
+        if (
+          !editor ||
+          !editor.view.dom.contains(event.target as Node) ||
+          event.nativeEvent.isComposing ||
+          event.keyCode === 229 ||
+          editor.view.composing ||
+          props.disabled
+        )
+          return
+        if (event.key === 'Escape') {
+          event.stopPropagation()
+          return
+        }
+        if (event.key !== 'Enter') return
+        if (event.shiftKey) {
+          event.preventDefault()
+          event.stopPropagation()
+          nextParagraph(editor)
+        } else if (props.onSend || event.ctrlKey || event.metaKey) {
+          event.preventDefault()
+          event.stopPropagation()
+          if (tooLong || !props.value.trim() || event.repeat) return
+          if (props.onSend) props.onSend()
+          else event.currentTarget.closest('form')?.requestSubmit()
+        }
+      }}
+    >
+      {props.label && (
+        <label htmlFor={props.id} onClick={() => instance.current?.view.focus()}>
+          {props.label}
+        </label>
+      )}
+      <div ref={host} />
+      {converted && (
+        <button
+          className="text-btn"
+          type="button"
+          disabled={props.disabled}
+          onClick={() => {
+            const editor = instance.current!
+            editor.view.updateState(converted.previous)
+            editor.view.dispatch(editor.state.tr.insertText(converted.raw).scrollIntoView())
+            editor.view.focus()
           }}
-          onScroll={(e) => {
-            syncScroll()
-            props.onScroll?.(e)
-          }}
-          value={value}
-          onChange={(e) => change(e.target.value)}
-          onPaste={(e) => {
-            const raw = e.clipboardData.getData('text/plain').replace(/\r\n?/g, '\n')
-            const el = e.currentTarget
-            const prefix = value.slice(0, el.selectionStart),
-              suffix = value.slice(el.selectionEnd)
-            if (!raw || (el.maxLength >= 0 && raw.length > el.maxLength) || insideFence(prefix)) return
-            const table = clipboardTable(raw)
-            if (!table && !hasMarkdownTable(raw)) return
-            const insertion =
-              (prefix && !prefix.endsWith('\n') ? '\n\n' : '') +
-              (table || raw) +
-              (suffix && !suffix.startsWith('\n') ? '\n\n' : '')
-            const next = prefix + insertion + suffix
-            if (el.maxLength >= 0 && next.length > el.maxLength) return
-            e.preventDefault()
-            change(next)
-            if (table) setConverted({ before: prefix + raw + suffix, after: next })
-            if (layout !== 'source') setLayout('split')
-            const caret = prefix.length + insertion.length
-            requestAnimationFrame(() => {
-              if (el.value === next) el.setSelectionRange(caret, caret)
-            })
-          }}
-        />
-        {mode !== 'source' && (
-          <div
-            className="md-preview"
-            ref={preview}
-            id={previewId}
-            tabIndex={0}
-            role="region"
-            aria-label="Markdown 미리보기"
-          >
-            <RichText text={draft} prompt />
-          </div>
-        )}
-      </div>
+        >
+          표 변환 취소
+        </button>
+      )}
+      {(pasteError || tooLong) && (
+        <small role="alert">{tooLong ? '32,000자 이내로 줄여 주세요.' : pasteError}</small>
+      )}
     </div>
   )
 }

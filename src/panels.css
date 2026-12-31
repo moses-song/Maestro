@@ -415,130 +415,142 @@ dialog::backdrop {
   overflow-wrap: anywhere;
   min-width: 0;
 }
-.md-editor {
+.prompt-editor {
   min-width: 0;
-  container-type: inline-size;
+  font-weight: 400;
 }
-.md-tools {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 7px;
-  font-size: 12px;
-  color: #63728b;
-}
-.md-tools :is(label, span) {
-  margin-right: auto;
-}
-.md-tools label {
+.prompt-editor > label {
+  display: block;
+  margin-bottom: 8px;
   font-size: 14.5px;
   font-weight: 605;
   color: #3b455b;
 }
-.md-tools button {
-  padding: 4px 7px;
-  border-radius: 6px;
-  gap: 4px;
-}
-.md-tools button:enabled:hover,
-.md-tools button[aria-pressed='true'] {
-  background: #edf2ff;
-  color: #284fc8;
-}
-.md-layouts {
-  display: inline-flex;
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid #e2e7f0;
-  border-radius: 9px;
-  background: #f6f8fc;
-}
-.md-layouts button {
-  white-space: nowrap;
-  font-size: 12px;
-}
-.md-layouts button[aria-pressed='true'] {
-  color: #264cbb;
-  background: white;
-  box-shadow: 0 1px 3px #26365026;
-  font-weight: 650;
-}
-.md-body {
-  position: relative;
-  min-width: 0;
-}
-.md-split {
-  display: grid;
-  gap: 8px;
-  grid-template-columns: minmax(0, 1fr);
-  align-items: stretch;
-}
-.md-editor textarea {
-  width: 100%;
+.prompt-editor > [role='alert'] {
   display: block;
+  color: #ad342c;
+  margin: 5px 0;
 }
-.md-preview {
-  border: 1px solid var(--line);
+.prompt-input {
+  position: relative;
+  min-height: 110px;
+  max-height: min(36dvh, 360px);
+  border: 1px solid #dce2eb;
   border-radius: 9px;
-  background: #f7f9fd;
-  padding: 10px 13px;
-  min-width: 0;
+  padding: 11px;
+  background: white;
   font-size: 14px;
-  max-height: min(26dvh, 250px);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
   overflow: auto;
-}
-.compose .md-preview {
-  max-height: min(18dvh, 175px);
-}
-.md-body .md-preview {
-  margin-top: 0;
-  min-width: 0;
   overscroll-behavior: contain;
+  cursor: text;
+  outline: none;
+  font-variant-ligatures: none;
 }
-.md-body .md-preview:focus-visible {
-  outline: 2px solid #748df5;
-  outline-offset: -2px;
+.form .prompt-input:focus {
+  border-color: #748df5;
+  box-shadow: 0 0 0 3px #eef2ff;
 }
-.md-body.md-only textarea {
+.prompt-input[aria-disabled='true'] {
+  opacity: 0.65;
+  cursor: default;
+}
+.prompt-editor[data-empty='true'] .prompt-input:has(> p:only-child > br:only-child)::before {
+  content: attr(aria-placeholder);
+  color: #78859b;
+  pointer-events: none;
   position: absolute;
-  width: 1px;
-  height: 1px;
-  min-height: 0;
-  overflow: hidden;
-  clip-path: inset(50%);
+  inset-inline: 11px;
+}
+.compose .prompt-editor[data-empty='true'] .prompt-input::before {
+  inset-inline: 4px;
+}
+.prompt-input.rich > :first-child {
+  margin-top: 0;
+}
+.prompt-input.rich > :last-child {
+  margin-bottom: 0;
+}
+.prompt-input.rich p + p {
+  margin-top: 0.45em;
+}
+.prompt-input.rich :is(ul, ol) {
+  margin-block: 0.25em;
+}
+.prompt-input.rich ul[data-type='taskList'] {
+  list-style: none;
+  padding-inline-start: 0;
+}
+.prompt-input.rich ul[data-type='taskList'] > li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.prompt-input ul[data-type='taskList'] label {
+  display: inline-flex;
+  align-items: center;
+  padding-top: 0.3em;
+}
+.prompt-input ul[data-type='taskList'] input[type='checkbox'] {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--blue);
+}
+.prompt-input ul[data-type='taskList'] li > div {
+  flex: 1;
+  min-width: 0;
+}
+.prompt-input .tableWrapper {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.prompt-input.rich table {
+  width: 100%;
+  min-width: max-content;
+  margin: 0.5em 0;
+  white-space: normal;
+}
+.prompt-input.rich :is(td, th) {
+  position: relative;
+  max-width: min(42vw, 310px);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+.prompt-input.rich .selectedCell {
+  background: #e1eaff;
+}
+.prompt-input.rich pre {
+  background: #f5f7fb;
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin: 0.4em 0;
+  white-space: pre-wrap;
+  tab-size: 2;
+}
+.prompt-input.rich pre code {
+  background: none;
   padding: 0;
 }
-.md-body.md-only > .md-preview {
-  max-height: min(29dvh, 320px);
+.prompt-input.rich a {
+  cursor: text;
+  text-decoration: underline;
 }
-@container (min-width: 550px) {
-  .md-split {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 12px;
-  }
-  .md-split .md-preview {
-    max-height: min(25dvh, 250px);
-  }
-  .compose .md-split textarea,
-  .compose .md-split .md-preview {
-    min-height: 95px;
-    max-height: min(22dvh, 210px);
-  }
+.prompt-input.ProseMirror-hideselection *::selection {
+  background: transparent;
 }
-@container (max-width: 390px) {
-  .md-layouts button {
-    padding: 4px 6px;
-  }
-  .md-layouts svg {
-    display: none;
-  }
-  .md-tools {
-    gap: 4px;
-  }
-  .compose .md-split .md-preview {
-    max-height: 14dvh;
-  }
+.prompt-input .ProseMirror-gapcursor {
+  pointer-events: none;
+  position: absolute;
+}
+.prompt-input .ProseMirror-gapcursor:after {
+  content: '';
+  display: block;
+  border-top: 1px solid currentColor;
+  width: 20px;
 }
 .prompt-text > :first-child,
 .prompt-text .table-over table {
@@ -598,11 +610,6 @@ dialog::backdrop {
 .verification p {
   color: #55657e;
   margin-top: 2px;
-}
-.form .md-preview pre {
-  overflow: auto;
-  background: white;
-  padding: 8px;
 }
 .progress-line {
   line-height: 1.6;
@@ -825,16 +832,12 @@ dialog::backdrop {
   box-shadow: 0 2px 6px #22305207;
   margin-top: 11px;
 }
-.compose textarea {
+.compose .prompt-input {
   font-size: 15px;
   padding: 3px 4px;
-  display: block;
-  line-height: 1.5;
-  width: 100%;
   border: none;
-  resize: vertical;
-  max-height: 24vh;
-  min-height: 50px;
+  max-height: min(29dvh, 320px);
+  min-height: 54px;
 }
 .compose-bottom {
   margin-top: 10px;
@@ -881,7 +884,7 @@ dialog::backdrop {
   .compose {
     padding: 8px;
   }
-  .compose textarea {
+  .compose .prompt-input {
     min-height: 41px;
   }
   .compose .model-fields label {

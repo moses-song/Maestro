@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { PromptEditor } from './PromptEditor.tsx'
+import { promptLimit } from './prompt-markdown.ts'
 import { ArrowUp, FolderPlus } from 'lucide-react'
 import { Roles, Attach } from './Controls.tsx'
 import type { BoardState, Prompt, Task } from './types.ts'
@@ -200,6 +201,7 @@ export function CreateForm({
   const [after, setAfter] = useState('')
   const { pending, perform, error } = usePending(report)
   function submit() {
+    if (!onlyProject && (!text.trim() || text.length > promptLimit || pending)) return
     void perform(async () => {
       if (onlyProject) {
         const { cwd } = await api<{ cwd: string }>('project', { cwd: folder })
@@ -299,16 +301,10 @@ export function CreateForm({
               <PromptEditor
                 id="task-prompt"
                 label="업무 지시"
-                required
                 ref={dialogFocus}
-                maxLength={32000}
-                rows={5}
-                placeholder="맡길 업무와 확인할 결과를 적어 주세요. Markdown이나 엑셀 표를 붙여 넣을 수 있어요."
+                disabled={pending}
+                placeholder="업무 지시를 입력하세요. Markdown이나 엑셀 표를 붙여 넣을 수 있어요."
                 value={text}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing)
-                    e.currentTarget.form?.requestSubmit()
-                }}
                 onValue={setText}
               />
             </div>
@@ -364,7 +360,10 @@ export function CreateForm({
             disabled={
               pending ||
               !folder.trim() ||
-              (!onlyProject && (!text.trim() || !state.models.some((m) => m.id === options.model)))
+              (!onlyProject &&
+                (!text.trim() ||
+                  text.length > promptLimit ||
+                  !state.models.some((m) => m.id === options.model)))
             }
           >
             {onlyProject ? (

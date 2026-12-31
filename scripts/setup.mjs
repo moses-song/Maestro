@@ -49,6 +49,7 @@ const tools = [
   'typescript/bin/tsc',
   'react/package.json',
   'mdast-util-from-markdown/package.json',
+  '@tiptap/core/package.json',
 ]
 if (!matches(installStamp, dependencies) || !tools.every((f) => existsSync('node_modules/' + f))) {
   console.log('Maestro에 필요한 패키지를 준비합니다.')
@@ -60,6 +61,7 @@ const source = fingerprint(
   [
     'index.html',
     'tsconfig.json',
+    'vite.config.ts',
     ...files('src'),
     ...files('public'),
     ...files('server'),

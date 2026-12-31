@@ -78,7 +78,15 @@ export class ChangeLog {
       const from = dest ? this.path(c.path) : undefined
       const op = c.kind?.type
       const kind = dest ? 'move' : op === 'add' || op === 'delete' || op === 'update' ? op : 'write'
-      this.put({ path, from, kind, step, lines: lineCounts(c.diff) })
+      const previous = this.files.get(path)
+      this.put({
+        path,
+        from: from ?? previous?.from,
+        kind: previous?.kind === 'add' && kind === 'update' ? 'add' : kind,
+        step,
+        firstStep: previous?.firstStep ?? previous?.step,
+        lines: lineCounts(c.diff),
+      })
       if (!this.patches.has(path)) this.patch(path, c.diff)
     }
   }

@@ -199,6 +199,67 @@ test('validation-only skips preflight and no-change tasks, disabling validation 
   assert.deepEqual(task.work?.verification, [])
 })
 
+test('the review log identifies a moved file and its first and last write without persisting either body', (ctx) => {
+  const { log, write, event, change } = fixture(ctx)
+  write('source.md', '기존 문서')
+  log.beginFiles('이름을 옮기고 문서를 보완')
+  log.captureFile('source.md')
+  write('updated.md', '최종 문서')
+  event({
+    type: 'fileChange',
+    status: 'completed',
+    changes: [
+      { path: 'source.md', kind: { type: 'update', move_path: 'updated.md' }, diff: '-기존 문서\n+초안' },
+    ],
+  })
+  change('updated.md', 'update', '-초안\n+최종 문서')
+  const [row] = log.compareFiles(log.snapshot().changes).comparison
+  assert.equal(row.before, '기존 문서')
+  assert.equal(row.after, '최종 문서')
+  assert.equal(row.trace?.beforePath, 'source.md')
+  assert.equal(row.trace?.afterPath, 'updated.md')
+  assert.equal(row.trace?.baseline, 'captured')
+  assert.equal(row.trace?.firstStep, 1)
+  assert.equal(row.trace?.step, 2)
+  assert.doesNotMatch(JSON.stringify(row.trace), /기존 문서|초안|최종 문서/)
+})
+
+test('one long added test stays together across a multi-file review and a recheck without cached excerpts', (ctx) => {
+  const { log, write, change, cwd } = fixture(ctx)
+  const lines = Array.from({ length: 1550 }, (_, i) => 'existing line ' + i)
+  write('workflow.ts', lines.join('\n'))
+  log.beginFiles('검토 대상과 사유를 확인하는 테스트를 추가')
+  log.captureFile('workflow.ts')
+  const body = [
+    "test('대상과 사유', () => {",
+    ...Array.from({ length: 128 }, (_, i) => '  const document' + i + ' = draftFiles.get(' + i + ')'),
+    '  assert.deepEqual(packets[1].comparison.map(r=>r.path),',
+    "    ['draft.md'])",
+    '  assert.match(packets[1].recheck[0].reason, /표 끝이 보이지 않음/)',
+    '})',
+  ]
+  lines.splice(810, 0, ...body)
+  write('workflow.ts', lines.join('\n'))
+  const hunk = ['@@ -810,0 +811,' + body.length + ' @@', ...body.map((s) => '+' + s)].join('\n')
+  change('workflow.ts', 'update', hunk)
+  for (let i = 0; i < 13; i++) {
+    write('extra' + i + '.ts', '일반 변경')
+    change('extra' + i + '.ts', 'add', '+일반 변경')
+  }
+  const files = log.compareFiles(log.snapshot().changes)
+  const row = files.comparison[0]
+  assert.ok(row.after?.includes(body.join('\n')))
+  assert.equal(row.trace?.beforePath, 'workflow.ts')
+  assert.equal(row.trace?.afterPath, 'workflow.ts')
+  assert.deepEqual(row.trace?.ranges, [[811, 810 + body.length]])
+  assert.equal(files.comparison[1].trace?.beforePath, null)
+  const reread: import('../server/file-review.ts').FileReview = { comparison: [] }
+  appendRecheck(cwd, reread, [{ path: row.path, kind: row.kind, reason: '특정 줄 누락', trace: row.trace }])
+  assert.ok(reread.comparison[0].after?.includes(body.join('\n')))
+  assert.equal(reread.comparison[0].before, null)
+  assert.match(reread.comparison[0].note!, /변경 전 본문이 없어/)
+})
+
 test('excerpts use changed line positions even when repeated boilerplate comes first', (ctx) => {
   const { log, write, change } = fixture(ctx)
   const source = Array.from({ length: 2000 }, (_, i) => 'const item' + i + ' = 100')

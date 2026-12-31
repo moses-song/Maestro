@@ -131,13 +131,38 @@ test('reviewer compares new content with attachments but raw code stays out of e
   assert.equal(data.comparison.length, 1)
   assert.equal(data.comparison[0].before, null)
   assert.equal(data.comparison[0].after, text)
+  assert.equal(data.comparison[0].trace.beforePath, null)
+  assert.equal(data.comparison[0].trace.afterPath, 'result.md')
+  assert.equal(data.comparison[0].trace.step, 1)
+  assert.deepEqual(JSON.parse(JSON.stringify(t.work?.fileLog))[0], data.comparison[0].trace)
   assert.doesNotMatch(prompts[1], /localOnlyItem/)
   board.review(id, true)
+  assert.match(readFileSync(t.reports![0].path, 'utf8'), /작업 전 없음 → 작업 후 result\.md · 신규 · 변경 #1/)
   assert.doesNotMatch(
     JSON.stringify(t.work?.reviewEvidence) + readFileSync(t.reports![0].path, 'utf8'),
     /PRIVATE_BODY|81만/
   )
   assert.equal(board.snapshot().tasks.find((task) => task.id === id)?.stepRefs, undefined)
+})
+
+test('manual review keeps the path log without sending files to an evaluator', async (ctx) => {
+  const { board, cwd } = await fixture(ctx, {
+    inspect: async () => assert.fail('manual review must not call a model'),
+  })
+  board.configure({ ...defaults, review: 'always' })
+  const id = board.enqueue({ ...job, cwd, access: 'workspace-write' })
+  await flush()
+  changed(board, id, cwd, 'result.md', 'DO_NOT_COPY_FILE')
+  complete(board, id, '문서 작성')
+  await flush()
+  const t = board.get(id)
+  assert.equal(t.work?.fileLog?.[0].afterPath, 'result.md')
+  assert.equal(t.work?.fileLog?.[0].baseline, 'new')
+  assert.equal(t.work?.verification, undefined)
+  board.review(id, true)
+  const report = readFileSync(t.reports![0].path, 'utf8')
+  assert.match(report, /작업 전 없음 → 작업 후 result\.md/)
+  assert.doesNotMatch(report, /DO_NOT_COPY_FILE/)
 })
 
 type ReviewPacket = {

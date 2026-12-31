@@ -57,6 +57,7 @@ async function restartWhenIdle(
     | 'scopedEditsAvailable'
     | 'scopedRepairsAvailable'
     | 'fileRecheckAvailable'
+    | 'fileTraceAvailable'
     | 'scopedReadsAvailable'
     | 'focusedReviewAvailable'
     | 'reviewTraceAvailable'
@@ -112,7 +113,9 @@ async function restartWhenIdle(
   console.log('Dashboard stayed busy. No running work was interrupted.')
 }
 try {
-  if (process.argv[2] === 'apply-file-recheck') {
+  if (process.argv[2] === 'apply-file-trace') {
+    await restartWhenIdle('fileTraceAvailable')
+  } else if (process.argv[2] === 'apply-file-recheck') {
     await restartWhenIdle('fileRecheckAvailable')
   } else if (process.argv[2] === 'apply-scoped-repairs') {
     await restartWhenIdle('scopedRepairsAvailable')
