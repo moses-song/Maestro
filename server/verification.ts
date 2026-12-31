@@ -76,6 +76,8 @@ export class RunEvidence {
   private step = 0
   private partial = false
   private approvalItems = new WeakMap<ReviewEvidence['approvals'][number], string>()
+  // Tie recovery to the exact pending object, independent of the bounded UI history.
+  private approvedFiles = new WeakSet<Payload>()
   private filtered = 0
   private trimmedChecks = 0
   private trimmedApprovals = 0
@@ -103,8 +105,12 @@ export class RunEvidence {
     if (stream.output.length + delta.length > 128000) stream.truncated = true
     stream.output = (stream.output + delta).slice(-128000)
   }
-  approval(entry: ReviewEvidence['approvals'][number], itemId?: string) {
+  approval(entry: ReviewEvidence['approvals'][number], itemId?: string, item?: Payload) {
     if (itemId) this.approvalItems.set(entry, itemId)
+    if (entry.kind === 'file' && item?.type === 'fileChange') {
+      if (entry.result === 'accepted' || entry.result === 'delegated') this.approvedFiles.add(item)
+      else this.approvedFiles.delete(item)
+    }
     this.approvals.push(entry)
     if (this.approvals.length > 24) {
       this.trimmedApprovals++
@@ -179,8 +185,25 @@ export class RunEvidence {
     }
     return step
   }
-  snapshot(diff = '', answer = ''): ReviewEvidence & { recent: string } {
+  snapshot(
+    diff = '',
+    answer = '',
+    pending?: ReadonlyMap<string, Payload>
+  ): ReviewEvidence & { recent: string } {
     const changes = this.log.finish(diff, answer)
+    if (pending && this.files) {
+      for (const item of pending.values()) {
+        if (!this.approvedFiles.has(item) || !Array.isArray(item.changes)) continue
+        for (const change of item.changes) {
+          if (
+            ['add', 'update'].includes(change?.kind?.type) &&
+            !change.kind.movePath &&
+            !change.kind.move_path
+          )
+            this.files.recover(changes, change.path)
+        }
+      }
+    }
     const recent = this.recent.join('\n')
     return {
       recent: recent.slice(-6500),

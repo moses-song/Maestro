@@ -512,6 +512,67 @@ test('only current instructions confer edit scope, with explicit filenames narro
   assert.equal(requestedEdits('이제 고치지 마', 'project'), undefined)
 })
 
+test('pasted command cards do not narrow a project instruction or authorize edits by themselves', async (ctx) => {
+  const cmd = [
+    'C:\\Example project',
+    '"C:\\Tools\\pwsh.exe" -NoProfile -Command "Get-Content src/Detail.tsx',
+    'Get-Content server/assessment.ts"',
+    '-> 검토함에 왜 넘어갔는가?',
+    '요청 설명 · src/Detail.tsx를 수정해줘',
+  ].join('\n')
+  const intent = '위의 케이스들을 토대로 검토조건을 수정하여 간단한 작업들을 나대신승인 되도록 정정하라.'
+  const pasted = [
+    'update',
+    'C:\\Example project\\server\\assessment.ts',
+    '@@ -1 +1 @@',
+    '-old',
+    '+기존 파일 수정해줘',
+    '-> 이번 업무 지시에서 기존 파일 수정 요청을 확인하지 못했습니다.',
+    '요청 설명 · command failed; retry without sandbox?',
+  ].join('\n')
+  assert.equal(requestedEdits(cmd), undefined)
+  assert.equal(requestedEdits(pasted), undefined)
+  assert.equal(requestedEdits(cmd + '\n' + intent), 'project')
+  assert.equal(requestedEdits(pasted + '\n화살표로 안 바뀌네? 프롬프트창을 수정해줘.'), 'project')
+  assert.deepEqual(requestedEdits(cmd + '\nserver/inspection.ts만 수정해줘'), ['server/inspection.ts'])
+  assert.deepEqual(requestedEdits('docs/sample.md 내용을 처음 → 최종으로 고쳐줘'), ['docs/sample.md'])
+  assert.equal(requestedEdits(cmd + '\n' + intent + '\n수정하지 말고 설명만 해줘'), undefined)
+  const { t, cwd, base } = await setup(ctx)
+  mkdirSync(join(cwd, 'server'))
+  writeFileSync(join(cwd, 'server', 'assessment.ts'), 'export const old = true')
+  const patch = {
+    kind: { type: 'update', move_path: null },
+    path: join(cwd, 'server', 'assessment.ts'),
+    diff: '-export const old = true\n+export const enabled = true',
+  }
+  const add = {
+    kind: { type: 'add' },
+    path: join(cwd, 'server', 'inspection.ts'),
+    diff: 'export function inspect() { return "Invoke-RestMethod" }',
+  }
+  const check = (text: string, changes: Payload[]) =>
+    decideApproval(
+      { ...t, editScope: requestedEdits(text) },
+      file,
+      { ...base, reason: 'command failed; retry without sandbox?' },
+      { type: 'fileChange', id: base.itemId, changes }
+    )!.action
+  assert.equal(check(cmd + '\n' + intent, [patch, add]), 'allow')
+  assert.equal(check('server/inspection.ts만 추가해줘', [add]), 'allow')
+  assert.equal(check('server/assessment.ts만 수정해줘', [patch, add]), 'ask')
+  assert.equal(check(pasted, [add]), 'ask')
+  for (const c of [
+    { ...add, path: 'server/assessment.ts' },
+    { ...add, path: 'server/vite.config.ts' },
+    { ...add, path: 'server/secret.ts' },
+    { ...add, path: 'server/../outside.ts' },
+    { ...add, diff: 'user@example.invalid' },
+    { ...add, path: 'server/new.exe' },
+    { ...add, kind: { type: 'add', movePath: 'other.ts' } },
+  ])
+    assert.equal(check(intent, [patch, c]), 'ask')
+})
+
 test('billable actions, credential extraction and additional permissions remain interactive', async (ctx) => {
   const { board, id, t, base, request, pending, replies } = await setup(ctx)
   request(cmd, { command: 'aws ec2 run-instances --image-id example' })

@@ -34,6 +34,7 @@ export type Rule = keyof typeof rules
 export type CustomRule = { title: string; condition: string; enabled: boolean }
 export const customRuleLimits = { count: 10, title: 40, condition: 400 }
 export const ruleKeys = Object.keys(rules) as Rule[]
+export const minimalChecks: Rule[] = ['cost', 'validation']
 export const orderedRules = (enabled: readonly Rule[] = ruleKeys) =>
   ruleKeys.filter((key) => enabled.includes(key))
 export const ruleTitle = (key: Rule) => ruleKeys.indexOf(key) + 1 + '. ' + rules[key][0]
@@ -230,6 +231,7 @@ export type BoardState = {
   fileRecheckAvailable?: boolean
   fileTraceAvailable?: boolean
   customRulesAvailable?: boolean
+  scopedChecksAvailable?: boolean
   reviewTransferAvailable?: boolean
   reviewEvidenceAvailable?: boolean
   gitReviewAvailable?: boolean

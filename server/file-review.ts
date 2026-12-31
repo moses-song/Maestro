@@ -128,7 +128,11 @@ function version(root: string, path: string): Version | undefined {
 // Small edits should not spend the same share of the review as a new test suite.
 // Reserve a minimum for each path (including rechecks), then weight both sides by
 // the amount actually edited. The combined body limit does not grow with file count.
-function budgets(paths: Set<string>, patches: ReadonlyMap<string, string>) {
+function budgets(
+  paths: Set<string>,
+  patches: ReadonlyMap<string, string>,
+  additions: ReadonlyMap<string, number>
+) {
   const sizes = new Map<string, { before: number; after: number }>()
   let total = 0
   for (const path of paths) {
@@ -138,6 +142,7 @@ function budgets(paths: Set<string>, patches: ReadonlyMap<string, string>) {
       if (line.startsWith('-') && !line.startsWith('--- ')) before += line.length
       if (line.startsWith('+') && !line.startsWith('+++ ')) after += line.length
     }
+    after = Math.max(after, additions.get(path) ?? 0)
     const scale = Math.min(1, 10000 / Math.max(1, before + after))
     sizes.set(path, { before: before * scale, after: after * scale })
     total += (before + after) * scale
@@ -335,6 +340,21 @@ export class FileReviewSession {
       this.originals.set(path, v)
     } else if (projectFileState(this.root, path) === 'absent') this.originals.set(path, null)
   }
+  // A permission response is not a write. Recover a missing completion event
+  // only when a captured baseline and a fresh, eligible file prove a change.
+  recover(changes: ChangeEvidence[], raw: unknown) {
+    if (typeof raw !== 'string' || changes.length >= 48) return
+    const path = projectPath(this.root, raw)
+    if (!path || changes.some((c) => c.path === path && c.kind !== 'linked')) return
+    const original = this.originals.get(path)
+    if (original === undefined || original?.text === null) return
+    const current = version(this.root, path)
+    if (current?.text == null || current.text === original?.text) return
+    const kind = original === null ? 'add' : 'update'
+    const linked = changes.find((c) => c.path === path)
+    if (linked) linked.kind = kind
+    else changes.push({ path, kind, file: 'present' })
+  }
   compare(
     changes: ChangeEvidence[],
     patches: ReadonlyMap<string, string>,
@@ -347,7 +367,20 @@ export class FileReviewSession {
       changes.filter((c) => c.file === 'present' && c.kind !== 'delete').map((c) => c.path)
     )
     for (const file of recheck) paths.add(file.path)
-    const allocation = budgets(paths, patches)
+    // Codex may report an add as a raw body without unified-diff '+' lines.
+    // Budget those rows by the actual final file, not the proposed patch.
+    const additions = new Map<string, number>()
+    for (const c of changes) {
+      if (c.kind !== 'add' || c.file !== 'present' || !eligible(this.root, c.path)) continue
+      if (projectFileState(this.root, c.path) !== 'present') continue
+      try {
+        const size = lstatSync(join(this.root, c.path)).size
+        if (size && size <= limit) additions.set(c.path, size)
+      } catch {
+        // Optional weighting only. version() revalidates before reading.
+      }
+    }
+    const allocation = budgets(paths, patches, additions)
     for (const change of changes) {
       const { path, kind, from } = change
       if (change.file !== 'present' || kind === 'delete' || !eligible(this.root, path)) continue
@@ -375,6 +408,11 @@ export class FileReviewSession {
       const previous = original?.text ?? null
       const old = added ? null : (previous ?? (minus || null))
       const centres = anchors(previous, current.text || '', patch)
+      if (added && current.text && !centres.after.length) {
+        const count = current.text.split('\n').length
+        for (let i = 0; i < count; i += Math.ceil(count / 24)) centres.after.push(i)
+        centres.after.push(count - 1)
+      }
       const { budget, beforeBudget } = allocation(path)
       const before =
         old === null

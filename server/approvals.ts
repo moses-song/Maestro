@@ -5,6 +5,7 @@ import { gitOperation, inProject, projectQuery, newFolder, onlyKeys, projectRead
 import { fileApproval } from './edit-approval.ts'
 import { trustedGitOperation } from './git-approval.ts'
 import { operationReview } from './operation-review.ts'
+import { typecheckPlan, trustedTypecheck } from './typecheck-approval.ts'
 
 type Kind = ApprovalRecord['kind']
 export type Decision = {
@@ -15,6 +16,7 @@ export type Decision = {
   yes: Payload
   no: Payload
   verifyGit?: 'lookup' | 'pull' | 'localGit'
+  verifyTypecheck?: boolean
 }
 
 export const credentialTools = new Set(['mimikatz', 'sekurlsa'])
@@ -75,10 +77,16 @@ export function approvalLookup(
   task: Task,
   p: Payload,
   plan: Decision
-): Promise<{ git?: Decision['verifyGit']; registration?: Payload } | undefined> | undefined {
+):
+  | Promise<{ git?: Decision['verifyGit']; registration?: Payload; typecheck?: string } | undefined>
+  | undefined {
   if (plan.action !== 'ask' || task.approvalMode !== 'delegate') return
   const git = plan.verifyGit
   if (git) return trustedGitOperation(task.cwd, git).then((ok) => (ok ? { git } : undefined))
+  if (plan.verifyTypecheck) {
+    const command = p.command
+    return trustedTypecheck(task.cwd, command).then((ok) => (ok ? { typecheck: command } : undefined))
+  }
   if (plan.kind === 'plugin' && p.serverName === 'filesystem')
     return filesystemRegistration(rpc, p.threadId).then((registration) => registration && { registration })
 }
@@ -121,7 +129,8 @@ export function decideApproval(
   p: Payload,
   item?: Payload,
   registration?: Payload,
-  verifiedGit?: Decision['verifyGit']
+  verifiedGit?: Decision['verifyGit'],
+  verifiedTypecheck?: string
 ): Decision | undefined {
   const plugin = method === 'mcpServer/elicitation/request'
   const permissions = method === 'item/permissions/requestApproval'
@@ -265,7 +274,10 @@ export function decideApproval(
         ? '읽기 전용 업무에서 파일 변경을 요청했습니다.'
         : !task.editScope && changes.some((c: Payload) => c.kind?.type === 'update')
           ? '이번 업무 지시에서 기존 파일 수정 요청을 확인하지 못했습니다.'
-          : '수정 지시 범위 밖이거나 이동·삭제, 보호 대상 등 직접 확인할 파일 변경이 있습니다.'
+          : !task.editScope &&
+              changes.some((c: Payload) => c.kind?.type === 'add' && !/\.(md|txt)$/i.test(c.path))
+            ? '현재 지시에서 프로젝트 소스 파일을 추가할 수정 범위를 확인하지 못했습니다.'
+            : '수정 지시 범위 밖이거나 이동·삭제, 보호 대상 등 직접 확인할 파일 변경이 있습니다.'
     )
   }
   if (typeof p.cwd !== 'string' || !isAbsolute(p.cwd) || !inProject(task.cwd, p.cwd, 'list'))
@@ -284,6 +296,17 @@ export function decideApproval(
     !p.permissions &&
     (!item || (item.type === 'commandExecution' && item.command === p.command && item.cwd === p.cwd))
   ) {
+    if (task.access === 'workspace-write' && p.cwd === task.cwd && typecheckPlan(p.command)) {
+      if (verifiedTypecheck === p.command)
+        return decide(
+          'allow',
+          '프로젝트의 Node와 TypeScript 실행 파일을 대조했습니다. 출력 없는 타입 검사만 허용합니다.'
+        )
+      return {
+        ...decide('ask', '타입 검사에 사용할 실행 파일이나 프로젝트 설정이 확인된 범위와 일치하지 않습니다.'),
+        verifyTypecheck: true,
+      }
+    }
     const query = projectQuery(task.cwd, p.cwd, p.command)
     if (query === 'restricted')
       return decide(
