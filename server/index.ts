@@ -175,10 +175,10 @@ const host: Host = {
         claude: !!claudeKey,
         claudeSessions,
         windowsCodex,
-        inspect: (choice, cwd, prompt, signal) =>
+        inspect: (choice, cwd, prompt, signal, schema) =>
           choice.agent === 'claude'
             ? runClaude(cwd, choice, prompt, signal)
-            : evaluator.run(next, cwd, choice, prompt, signal),
+            : evaluator.run(next, cwd, choice, prompt, signal, schema),
       })
       board.notify = notify
       await board.connect()

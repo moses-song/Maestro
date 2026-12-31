@@ -1,6 +1,7 @@
 import { isAbsolute, relative, sep } from 'node:path'
 import {
   defaults,
+  customRuleLimits,
   orderedRules,
   ruleKeys,
   type Access,
@@ -80,6 +81,19 @@ export function promptFor(input: Payload, models: Model[]): Prompt {
 // Retire old findings without treating their questions as new requests.
 export const retiredRules: readonly string[] = ['ungrounded', 'privacy', 'impact']
 
+function customRulesFor(value: unknown = []) {
+  check(Array.isArray(value) && value.length <= customRuleLimits.count, '사용자 기준은 최대 10개입니다.')
+  const names = new Set<string>()
+  return value.map((rule) => {
+    check(rule && typeof rule.enabled === 'boolean', '사용자 기준의 사용 여부를 확인하세요.')
+    const title = validatedText(rule.title, customRuleLimits.title)
+    const condition = validatedText(rule.condition, customRuleLimits.condition)
+    check(!/[\x00-\x1f]/.test(title) && !names.has(title), '기준 이름은 중복 없이 한 줄로 입력하세요.')
+    names.add(title)
+    return { title, condition, enabled: rule.enabled as boolean }
+  })
+}
+
 export function settingsFor(input: Payload): Settings {
   const { parallel, review, skill, memoryLimit, autoMemory, syncSeconds } = { ...defaults, ...input }
   const saved: unknown = input.checks === undefined ? defaults.checks : input.checks
@@ -91,7 +105,11 @@ export function settingsFor(input: Payload): Settings {
   if (migrated && !checks.length) checks.push(...ruleKeys)
   check(Number.isInteger(parallel) && parallel >= 1 && parallel <= 6, '동시 실행 수는 1~6개입니다.')
   check(['always', 'changes', 'rules'].includes(review) && typeof skill === 'boolean', '설정을 확인하세요.')
-  check(checks.length && checks.every((k) => ruleKeys.includes(k)), '검토 기준을 하나 이상 선택하세요.')
+  const customRules = customRulesFor(input.customRules)
+  check(
+    (checks.length || customRules.some((r) => r.enabled)) && checks.every((k) => ruleKeys.includes(k)),
+    '검토 기준을 하나 이상 선택하세요.'
+  )
   check(
     Number.isInteger(memoryLimit) &&
       memoryLimit >= 70 &&
@@ -109,6 +127,7 @@ export function settingsFor(input: Payload): Settings {
     approvalMode: approvalMode(input.approvalMode === undefined ? defaults.approvalMode : input.approvalMode),
     skill,
     checks: orderedRules(checks),
+    customRules,
     memoryLimit,
     autoMemory,
     syncSeconds,

@@ -4,6 +4,7 @@ import {
   fstatSync,
   lstatSync,
   openSync,
+  opendirSync,
   readSync,
   realpathSync,
   type Stats,
@@ -11,6 +12,7 @@ import {
 import { basename, isAbsolute, join, parse, relative, resolve, sep, win32 } from 'node:path'
 import { homedir } from 'node:os'
 import type { Payload } from './codex.ts'
+import { displayedScript, displayOnly, grepTarget, listSource, readStatements } from './inspection.ts'
 
 const windows = process.platform === 'win32'
 const dataFile =
@@ -70,7 +72,7 @@ function ordinaryText(path: string, stat: Stats) {
 export function inProject(
   root: string,
   value: unknown,
-  kind: 'read' | 'list' | 'new' | 'either' | 'metadata' | 'folder' | 'exists' | 'edit'
+  kind: 'read' | 'list' | 'listing' | 'new' | 'either' | 'metadata' | 'folder' | 'exists' | 'edit'
 ) {
   if (typeof value !== 'string' || !value || value.length > 2048 || value !== value.trim()) return false
   if (root === parse(root).root || root === homedir() || !isAbsolute(root)) return false
@@ -91,8 +93,17 @@ export function inProject(
   if (isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep)) return false
   const parts = rel ? rel.split(sep) : []
   const rootIgnore = kind === 'read' && rel === '.gitignore'
+  // These exceptions cover names/existence only. They never authorize opening
+  // the files, changing cwd, requesting directory grants or writing to them.
+  const namesOnly =
+    (kind === 'listing' && ['.local', 'node_modules'].includes(rel)) ||
+    (kind === 'exists' && parts[0] === 'node_modules' && parts.length <= 2)
   if (kind === 'edit' && instructions.test(basename(target))) return false
-  if (parts.length > 48 || (!rootIgnore && parts.some((part) => reserved.test(part) || /[. ]$/.test(part))))
+  if (
+    parts.length > 48 ||
+    (!rootIgnore &&
+      parts.some((part, i) => (reserved.test(part) && !(i === 0 && namesOnly)) || /[. ]$/.test(part)))
+  )
     return false
   try {
     if (realpathSync.native(root) !== root) return false
@@ -120,7 +131,7 @@ export function inProject(
     if (kind === 'folder') return false
     if (kind === 'exists') return stat.isFile()
     if (kind === 'metadata') return stat.isFile() && stat.nlink === 1
-    return kind !== 'list' && ordinaryText(target, stat)
+    return kind !== 'list' && kind !== 'listing' && ordinaryText(target, stat)
   } catch {
     return false
   }
@@ -128,10 +139,11 @@ export function inProject(
 
 // Parse only a small grammar of complete, literal commands. Codex commandActions
 // and the assistant's stated reason are display hints, never evidence of safety.
-function literalBody(raw: string) {
+function literalBody(raw: string, inspection = false) {
   if (
     raw.length > 4096 ||
-    /[\x00-\x09\x0b\x0c\x0e-\x1f\x7f$<>!^{}#*?~\[\]\x60\u2028\u2029]|\r(?!\n)/.test(raw)
+    /[\x00-\x09\x0b\x0c\x0e-\x1f\x7f!^#?~\x60\u2028\u2029]|\r(?!\n)/.test(raw) ||
+    (!inspection && /[$<>{}*\[\]]/.test(raw))
   )
     return
   let text = raw.trim()
@@ -162,6 +174,7 @@ function literalBody(raw: string) {
       ].some((p) => p.toLowerCase() === exe)
     )
       return
+    if (inspection) return displayedScript(ps[3])?.trim()
     text = /^'(?:[^']|'"'"')+'$/.test(ps[3])
       ? ps[3].slice(1, -1).replaceAll(`'"'"'`, "'")
       : ps[3].replace(/^"((?:[^"]|\\")*)"$/, (_, body: string) => body.replaceAll('\\"', '"'))
@@ -308,14 +321,22 @@ function localGit(args: string[]) {
   }
 }
 
-type ReadTarget = { path: string; kind: 'read' | 'list' | 'metadata' | 'exists' }
+type ReadTarget = { path: string; kind: 'read' | 'list' | 'listing' | 'metadata' | 'exists' }
 function fileTargets(args: string[]) {
   if (!args.length || args.some((arg) => arg.startsWith('-'))) return
   return args.map((path) => ({ path, kind: 'read' as const }))
 }
 
 function query(text: string): ReadTarget[] | 'git' | undefined {
-  const [source, ...pipes] = text.split('|').map((part) => part.trim())
+  if (displayOnly(text)) return []
+  if (
+    /^(?:node|npm(?:\.cmd)?) +(?:-v|--version)$/.test(text) &&
+    !process.env.NODE_OPTIONS &&
+    !process.env.NODE_PATH &&
+    !process.env.npm_config_node_options
+  )
+    return []
+  const [source, ...pipes] = (listSource(text) ?? text).split('|').map((part) => part.trim())
   if (pipes.length > 1 || pipes.some((pipe) => !projection(pipe))) return
   if (
     /^git +log +(?:-[1-9]\d? +)?(?:--format=(?:"%[Hh] %[Pps]"|'%[Hh] %[Pps]')|--oneline)(?: +HEAD)?$/.test(
@@ -390,41 +411,111 @@ function query(text: string): ReadTarget[] | 'git' | undefined {
   if (search && !pattern) return
   if (read || search) return fileTargets(paths)
   if (!paths.length) return list ? [] : undefined
-  const kind = list ? 'list' : tool === 'test-path' ? 'exists' : 'metadata'
+  const kind = list
+    ? tool === 'get-childitem'
+      ? 'listing'
+      : 'list'
+    : tool === 'test-path'
+      ? 'exists'
+      : 'metadata'
   return paths.map((path) => ({ path, kind }))
 }
 
 function queryShape(command: string) {
-  const lines = statements(command)
-  if (!lines) return
+  const body = literalBody(command, true)
+  const batch = body && readStatements(body)
+  if (!batch) return
+  const { dashboard, work, commands } = batch
   let git = false
+  let search: string | undefined
   const targets: ReadTarget[] = []
-  for (const line of lines) {
+  if (work) targets.push({ path: work, kind: 'exists' })
+  for (const line of commands) {
+    if (work && /^Test-Path +(?:-LiteralPath +)?\$work(?: +-PathType +Container)?$/i.test(line)) continue
+    const path = grepTarget(line)
+    if (path) {
+      if (search) return
+      git = true
+      search = path
+      continue
+    }
     const request = query(line)
     if (!request) return
     if (request === 'git') git = true
     else targets.push(...request)
   }
   if (targets.length > 32) return
-  return { git, targets }
+  return { git, targets, search, dashboard }
 }
 
 // A label describes the command grammar only. It never grants permission
 // or records file names, search terms or the contents returned by the read.
 export function queryLabel(command: string) {
   const shape = queryShape(command)
-  if (shape) return shape.git ? '로컬 Git 조회' : '파일·폴더 조회'
+  if (shape)
+    return shape.dashboard ? 'Maestro 업무 상태 조회' : shape.git ? '로컬 Git 조회' : '파일·폴더 조회'
+}
+
+function skillRead(path: string) {
+  const skill = resolve(
+    process.env.CODEX_HOME || join(homedir(), '.codex'),
+    'skills/maestro-orchestrator/SKILL.md'
+  )
+  if (
+    !isAbsolute(path) ||
+    path.split(/[\\/]/).includes('..') ||
+    resolve(path) !== skill ||
+    /^[\\/]{2}/.test(path)
+  )
+    return false
+  try {
+    return realpathSync.native(skill) === skill && ordinaryText(skill, lstatSync(skill))
+  } catch {
+    return false
+  }
+}
+
+// A directory search must not turn a listing exception into a content grant.
+// Check even untracked children and keep the synchronous inspection bounded.
+function searchable(root: string, path: string) {
+  let remaining = 128
+  let bytes = 4 * 1024 * 1024
+  function visit(target: string): boolean {
+    if (--remaining < 0 || !projectTarget(root, root, target, 'metadata')) return false
+    const absolute = resolve(root, target)
+    const stat = lstatSync(absolute)
+    if (stat.isDirectory()) {
+      const dir = opendirSync(absolute)
+      try {
+        for (let entry = dir.readSync(); entry; entry = dir.readSync()) {
+          if (!visit(join(target, entry.name))) return false
+        }
+        return true
+      } finally {
+        dir.closeSync()
+      }
+    }
+    bytes -= stat.size
+    return bytes >= 0 && ordinaryText(absolute, stat)
+  }
+  try {
+    return visit(path)
+  } catch {
+    return false
+  }
 }
 
 export function projectQuery(root: string, cwd: string, command: string) {
   const shape = queryShape(command)
   if (!shape) return
-  const { git, targets } = shape
+  const { git, targets, search, dashboard } = shape
   if (git && cwd !== root) return
   for (const { path, kind } of targets) {
+    if (kind === 'read' && skillRead(path)) continue
     if (!projectTarget(root, cwd, path, kind)) return 'restricted'
   }
-  return git ? 'localGit' : 'local'
+  if (search && !searchable(root, search)) return 'restricted'
+  return git ? 'localGit' : dashboard ? 'dashboard' : 'local'
 }
 
 export function onlyKeys(value: unknown, names: string[]): value is Payload {

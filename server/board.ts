@@ -44,7 +44,7 @@ import {
   type Choice,
   type Finding,
 } from '../src/types.ts'
-import { assessmentPrompt, issue, parseAssessment, workerInstructions } from './assessment.ts'
+import { assessmentPrompt, issue, parseAssessment, reviewSchema, workerInstructions } from './assessment.ts'
 import { queryLabel } from './approval-scope.ts'
 import { requestedEdits, requestedRepairs } from './edit-approval.ts'
 import {
@@ -70,7 +70,13 @@ import {
 export type Runtime = {
   codex: boolean
   claude: boolean
-  inspect: (choice: Choice, cwd: string, prompt: string, signal: AbortSignal) => Promise<string>
+  inspect: (
+    choice: Choice,
+    cwd: string,
+    prompt: string,
+    signal: AbortSignal,
+    schema: ReturnType<typeof reviewSchema>
+  ) => Promise<string>
   claudeRun?: typeof runClaude
   claudeSessions?: ClaudeSessions
   windowsCodex?: WindowsSessions
@@ -267,6 +273,7 @@ export class Board {
       scopedRepairsAvailable: true,
       fileRecheckAvailable: true,
       fileTraceAvailable: true,
+      customRulesAvailable: true,
       scopedReadsAvailable: true,
       focusedReviewAvailable: true,
       reviewTraceAvailable: true,
@@ -692,7 +699,11 @@ export class Board {
   }
 
   configure(params: Payload) {
-    this.settings = settingsFor({ approvalMode: this.settings.approvalMode, ...params })
+    this.settings = settingsFor({
+      approvalMode: this.settings.approvalMode,
+      customRules: this.settings.customRules,
+      ...params,
+    })
     this.save()
     this.pump()
   }
@@ -1203,7 +1214,13 @@ export class Board {
     const context = job.recheck?.only ? this.rechecks.get(t)?.context : t.work?.context
     try {
       const prompt = assessmentPrompt(stage, t, run.input, files, settings, context)
-      const raw = await this.runtime!.inspect(choice, t.cwd, prompt, run.control.signal)
+      const raw = await this.runtime!.inspect(
+        choice,
+        t.cwd,
+        prompt,
+        run.control.signal,
+        reviewSchema(stage, settings)
+      )
       assessment = parseAssessment(raw, settings, stage, files.comparison)
     } catch (e) {
       if (this.runs.get(t.id) !== run) return true
@@ -1258,9 +1275,11 @@ export class Board {
           ? '파일 비교 확인 필요'
           : first.code === 'validation'
             ? '업무 지시와 파일 내용 불일치'
-            : first.code in rules
-              ? ruleTitle(first.code as keyof typeof rules)
-              : '추가 확인 필요',
+            : first.code === 'custom'
+              ? '사용자 기준 · ' + first.ruleName
+              : first.code in rules
+                ? ruleTitle(first.code as keyof typeof rules)
+                : '추가 확인 필요',
         true
       )
       return true
@@ -1287,7 +1306,7 @@ export class Board {
       this.runtime &&
       run.settings.review === 'rules' &&
       job.access === 'workspace-write' &&
-      checks.some((k) => k !== 'validation')
+      (checks.some((k) => k !== 'validation') || run.settings.customRules?.some((r) => r.enabled))
     ) {
       if (await this.assess(run, 'before')) return
     }

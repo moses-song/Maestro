@@ -290,7 +290,10 @@ export function decideApproval(
         'ask',
         '조회 대상 중 작업 폴더 안의 일반 파일·폴더로 확인할 수 없는 경로나 보호 대상이 있습니다.'
       )
-    if (query === 'local') return decide('allow', '작업 폴더 안에서 목록·경로·파일 조회와 검색만 수행합니다.')
+    if (query === 'dashboard')
+      return decide('allow', '로컬 Maestro 상태와 현재 프로젝트의 업무 정보, 허용된 파일·경로만 조회합니다.')
+    if (query === 'local')
+      return decide('allow', '허용된 파일·폴더, Maestro 스킬 또는 개발 환경 정보만 조회합니다.')
     if (query === 'localGit') {
       if (verifiedGit === 'localGit')
         return decide('allow', '저장소 설정과 각 명령을 확인한 로컬 Git·파일 조회입니다.')

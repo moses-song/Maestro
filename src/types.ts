@@ -31,6 +31,8 @@ export const rules = {
   ],
 } as const
 export type Rule = keyof typeof rules
+export type CustomRule = { title: string; condition: string; enabled: boolean }
+export const customRuleLimits = { count: 10, title: 40, condition: 400 }
 export const ruleKeys = Object.keys(rules) as Rule[]
 export const orderedRules = (enabled: readonly Rule[] = ruleKeys) =>
   ruleKeys.filter((key) => enabled.includes(key))
@@ -59,7 +61,8 @@ export type Verification = {
   evidence: string
 }
 export type Finding = {
-  code: Rule | 'unverified' | 'check' | 'blocked' | 'question' | 'save'
+  code: Rule | 'custom' | 'unverified' | 'check' | 'blocked' | 'question' | 'save'
+  ruleName?: string
   detail: string
   question: string
   options: string[]
@@ -78,6 +81,7 @@ export type Settings = {
   review: 'always' | 'changes' | 'rules'
   skill: boolean
   checks?: Rule[]
+  customRules?: CustomRule[]
   memoryLimit?: number
   autoMemory?: boolean
   syncSeconds?: number
@@ -89,6 +93,7 @@ export const defaults: Required<Settings> = {
   review: 'rules',
   skill: true,
   checks: ruleKeys,
+  customRules: [],
   memoryLimit: 88,
   autoMemory: true,
   syncSeconds: 4,
@@ -224,6 +229,7 @@ export type BoardState = {
   scopedRepairsAvailable?: boolean
   fileRecheckAvailable?: boolean
   fileTraceAvailable?: boolean
+  customRulesAvailable?: boolean
   reviewTransferAvailable?: boolean
   reviewEvidenceAvailable?: boolean
   gitReviewAvailable?: boolean

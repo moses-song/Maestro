@@ -288,9 +288,11 @@ export function Findings({
                 ? ruleTitle('validation') + ' · ' + verificationLabels.unverified
                 : f.code === 'check'
                   ? '자동 판정 확인'
-                  : f.code in rules
-                    ? ruleTitle(f.code as Rule)
-                    : t.info}
+                  : f.code === 'custom'
+                    ? '사용자 기준 · ' + f.ruleName
+                    : f.code in rules
+                      ? ruleTitle(f.code as Rule)
+                      : t.info}
             </strong>
             <RichText text={f.detail} />
             {f.question && !f.skipped && <b>{f.question}</b>}

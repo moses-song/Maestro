@@ -470,6 +470,101 @@ test('enabled questions apply before execution and cost questions are not repeat
   assert.throws(() => parseAssessment('{}', defaults, 'after'))
   assert.throws(() => parseAssessment('완료', defaults, 'before'))
 })
+test('account settings preserve custom rules, reject invalid rows and allow removing the last custom rule', async () => {
+  const account = fake()
+  await account.board.connect()
+  const rule = { title: '운영 DB', condition: '구조 변경 전에 확인하기', enabled: true }
+  for (const customRules of [
+    [rule, rule],
+    [{ ...rule, condition: ' ' }],
+    [{ ...rule, enabled: 'yes' }],
+    Array(11).fill(rule),
+  ]) {
+    assert.throws(() => account.board.configure({ ...defaults, customRules }))
+  }
+  account.board.configure({ ...defaults, customRules: [rule] })
+  const restored = fake(account.stored())
+  await restored.board.connect()
+  assert.deepEqual(restored.board.snapshot().settings.customRules, [rule])
+  assert.deepEqual(fake().board.snapshot().settings.customRules ?? [], [])
+  restored.board.configure({ ...defaults, customRules: [] })
+  assert.deepEqual(restored.stored()?.settings.customRules, [])
+})
+test('custom-only review reaches the inbox before execution with the saved name and enabled schema', async (ctx) => {
+  const settings = {
+    ...defaults,
+    checks: [],
+    customRules: [
+      { title: '미사용', condition: '보고서 배포', enabled: false },
+      { title: '운영 DB', condition: '구조 변경 전에 확인하기', enabled: true },
+    ],
+  }
+  const response = JSON.stringify({
+    ...JSON.parse(clear),
+    findings: [
+      {
+        code: 'custom_2',
+        detail: '운영 테이블 변경',
+        question: '지금 변경할까요?',
+        options: ['예', '아니요'],
+      },
+    ],
+  })
+  const received: string[] = []
+  const { board, cwd, calls } = await fixture(ctx, {
+    inspect: async (_, __, prompt, ___, schema) => {
+      received.push(prompt, JSON.stringify(schema))
+      return response
+    },
+  })
+  board.configure(settings)
+  const id = board.enqueue({ ...job, cwd, access: 'workspace-write', text: '운영 테이블에 새 열 추가' })
+  await flush()
+  const t = board.get(id)
+  assert.equal(t.status, 'review')
+  assert.equal(t.findings?.[0].ruleName, '운영 DB')
+  assert.equal(t.findings?.[0].code, 'custom')
+  assert.equal(t.info, '사용자 기준 · 운영 DB')
+  assert.equal(
+    calls.some((c) => c.method === 'thread/start'),
+    false
+  )
+  assert.match(received[0], /구조 변경 전에 확인하기/)
+  assert.match(received[1], /custom_2/)
+  assert.doesNotMatch(received.join(' '), /미사용|보고서 배포|custom_1/)
+  assert.deepEqual(parseAssessment(response, settings, 'after').findings, [])
+  assert.deepEqual(parseAssessment(response, defaults, 'before').findings, [])
+  board.configure(defaults)
+  assert.equal(t.findings?.[0].ruleName, '운영 DB')
+})
+test('active custom questions reach the worker but do not change post-work file comparison', async (ctx) => {
+  const prompts: string[] = []
+  const { board, cwd, calls } = await fixture(ctx, {
+    inspect: async (_, __, prompt) => {
+      prompts.push(prompt)
+      return fileVerdict(prompt)
+    },
+  })
+  board.configure({
+    ...defaults,
+    checks: ['validation'],
+    customRules: [
+      { title: '운영 환경', condition: '운영 환경 변경 전 확인', enabled: true },
+      { title: '비활성', condition: '메모 작성 전 확인', enabled: false },
+    ],
+  })
+  const id = board.enqueue({ ...job, cwd, access: 'workspace-write', text: '메모 작성' })
+  await flush()
+  const instructions = calls.find((c) => c.method === 'thread/start')!.params.developerInstructions
+  assert.match(instructions, /운영 환경 변경 전 확인/)
+  assert.doesNotMatch(instructions, /메모 작성 전 확인/)
+  changed(board, id, cwd)
+  complete(board, id)
+  await flush()
+  assert.equal(prompts.length, 2)
+  assert.doesNotMatch(prompts[1], /custom_1|운영 환경 변경 전 확인/)
+  assert.equal(board.get(id).status, 'done')
+})
 test('review compares files to the initial request and steering, not execution or test statistics', async (ctx) => {
   const prompts: string[] = []
   const { board, cwd, calls } = await fixture(ctx, {
