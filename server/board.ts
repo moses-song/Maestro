@@ -47,7 +47,13 @@ import {
 import { assessmentPrompt, issue, parseAssessment, workerInstructions } from './assessment.ts'
 import { queryLabel } from './approval-scope.ts'
 import { requestedEdits, requestedRepairs } from './edit-approval.ts'
-import { appendRecheck, requestedRecheck, type Comparison, type FileReview } from './file-review.ts'
+import {
+  appendRecheck,
+  requestedRecheck,
+  writeLocations,
+  type Comparison,
+  type FileReview,
+} from './file-review.ts'
 import { RunEvidence, commandLabel } from './verification.ts'
 import { runClaude, claudeModels, claudeAlias } from './claude.ts'
 import type { ClaudeSessions } from './claude-history.ts'
@@ -260,6 +266,7 @@ export class Board {
       scopedEditsAvailable: true,
       scopedRepairsAvailable: true,
       fileRecheckAvailable: true,
+      fileTraceAvailable: true,
       scopedReadsAvailable: true,
       focusedReviewAvailable: true,
       reviewTraceAvailable: true,
@@ -1453,13 +1460,18 @@ export class Board {
         ]
         return this.finish(run, 'review', fallback.info, true)
       }
+      const { recent, ...evidence } = run.activity.snapshot(run.diff, answer)
+      if (run.job.access === 'workspace-write') {
+        t.work.fileLog = writeLocations(t.cwd, evidence.changes)
+      }
       if (run.settings.review === 'rules' || run.job.reviewer || run.job.recheck) {
-        const { recent, ...evidence } = run.activity.snapshot(run.diff, answer)
         t.work.reviewEvidence = evidence
         const files = run.activity.compareFiles(evidence.changes, run.job.recheck?.targets)
         if (run.job.recheck && (run.settings.checks ?? defaults.checks).includes('validation'))
           appendRecheck(t.cwd, files, run.job.recheck.targets, this.rechecks.get(t)?.rows)
         if (files.comparison.length) {
+          // Save only version locations and file operation metadata before asking for a verdict.
+          t.work.fileLog = files.comparison.flatMap((c) => (c.trace ? [c.trace] : []))
           this.save()
           if (await this.assess(run, 'after', files)) return
         } else {

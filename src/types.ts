@@ -47,7 +47,12 @@ export const fileRepair = {
   option: '보완 후 재검증',
 } as const
 export const recheckOption = '해당 파일만 다시 비교'
-export type RecheckFile = { path: string; kind: 'add' | 'update'; reason: string }
+export type RecheckFile = {
+  path: string
+  kind: 'add' | 'update'
+  reason: string
+  trace?: import('./review-evidence.ts').FileTrace
+}
 export type Verification = {
   criterion: string
   state: keyof typeof verificationLabels
@@ -108,6 +113,7 @@ export type ReportFile = {
 export type Work = {
   previousEvidence?: import('./review-evidence.ts').ReviewEvidence
   reviewEvidence?: import('./review-evidence.ts').ReviewEvidence
+  fileLog?: import('./review-evidence.ts').FileTrace[]
   verification?: Verification[]
   folder: string
   requestedAt: number
@@ -217,6 +223,7 @@ export type BoardState = {
   scopedEditsAvailable?: boolean
   scopedRepairsAvailable?: boolean
   fileRecheckAvailable?: boolean
+  fileTraceAvailable?: boolean
   reviewTransferAvailable?: boolean
   reviewEvidenceAvailable?: boolean
   gitReviewAvailable?: boolean

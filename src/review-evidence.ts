@@ -14,9 +14,46 @@ export type ChangeEvidence = {
   kind: keyof typeof changeLabels
   from?: string
   step?: number
+  firstStep?: number
   lines?: string
   file: 'present' | 'absent' | 'unknown'
 }
+// Paths are project-relative at the time of the change. No source text goes into stored history.
+export type FileTrace = {
+  beforePath: string | null
+  afterPath: string
+  baseline: 'new' | 'captured' | 'removed' | 'unknown'
+  firstStep?: number
+  step?: number
+  lines?: string
+  ranges?: [number, number][]
+}
+export function traceLine(f: FileTrace) {
+  const source = {
+    new: '신규',
+    captured: '작업 전 내용 수집',
+    removed: '삭제 줄로 비교',
+    unknown: '작업 전 내용 미수집',
+  }[f.baseline]
+  const step = f.step
+    ? (f.firstStep && f.firstStep !== f.step ? '첫 변경 #' + f.firstStep + ' · 마지막 변경 #' : '변경 #') +
+      f.step
+    : ''
+  const ranges = f.ranges
+    ?.slice(0, 3)
+    .map(([a, b]) => (a === b ? a : a + '–' + b))
+    .join(', ')
+  return [
+    '작업 전 ' + (f.beforePath ?? '없음') + ' → 작업 후 ' + f.afterPath,
+    source,
+    step,
+    f.lines,
+    ranges && '변경 구간 ' + ranges + '행' + (f.ranges!.length > 3 ? ' 등' : ''),
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
+
 export type CommandEvidence = {
   step: number
   command: string

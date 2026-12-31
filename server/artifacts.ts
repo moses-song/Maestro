@@ -3,7 +3,7 @@ import { mkdirSync, existsSync, writeFileSync, readFileSync, realpathSync, lstat
 import { join } from 'node:path'
 import { capture, runPath, selectedCleanup } from '../skills/maestro-cleanup/scripts/cleanup.ts'
 import { check } from './policy.ts'
-import { evidenceLines } from '../src/review-evidence.ts'
+import { evidenceLines, traceLine } from '../src/review-evidence.ts'
 import {
   agentNames,
   verificationLabels,
@@ -79,6 +79,16 @@ export function writeReport(t: Task) {
     '## 요약',
     '',
     summary,
+    ...(w.fileLog?.length
+      ? [
+          '',
+          '## 작업 전후 경로',
+          '',
+          '프로젝트 상대 경로입니다. 같은 경로는 기존 파일을 수정한 경우입니다.',
+          '',
+          ...w.fileLog.map((f) => '    ' + traceLine(f)),
+        ]
+      : []),
     ...(w.verification?.length
       ? [
           '',

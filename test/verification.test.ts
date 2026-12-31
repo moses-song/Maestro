@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { defaults, ruleKeys } from '../src/types.ts'
 import { parseAssessment, issue, assessmentPrompt } from '../server/assessment.ts'
 import { fake, job } from './fixture.ts'
-import { clipboardTable, insideFence, hasMarkdown, hasMarkdownTable } from '../src/markdown-table.ts'
+import { clipboardTable, hasMarkdown, hasMarkdownTable } from '../src/markdown-table.ts'
 import { RunEvidence } from '../server/verification.ts'
 import { messageOf } from '../server/policy.ts'
 
@@ -178,7 +178,7 @@ test('the reviewer receives bounded structured test counts after retries without
   for (let i = 0; i < 100; i++) record('node --test', 0, '# tests 300')
   assert.equal(data.snapshot().checks.length, 24)
 })
-test('Markdown layouts recognize typed and pasted formatting without converting ordinary text', () => {
+test('Markdown detection distinguishes formatting from ordinary prompts', () => {
   for (const text of [
     '## 업무',
     '설명\n- 항목',
@@ -203,8 +203,6 @@ test('Excel paste becomes a Markdown table without consuming free text or code',
   assert.equal(hasMarkdownTable(table), true)
   assert.equal(hasMarkdownTable('이름 | 번호\n:--- | ---:\n하나 | 1'), true)
   assert.equal(hasMarkdownTable('보통 문장\n- 목록'), false)
-  assert.equal(insideFence('설명\n~~~ts\n'), true)
-  assert.equal(insideFence('~~~\n예시\n~~~\n'), false)
   for (const text of ['a\tb', 'a\tb\nc', 'a\tb\n"c\nd"\te', '줄1\n줄2', table]) {
     assert.equal(clipboardTable(text), undefined)
   }

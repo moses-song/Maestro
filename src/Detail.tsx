@@ -1,6 +1,7 @@
 import { useEffect, useState, useRef, useLayoutEffect, useCallback, type ReactNode } from 'react'
 import { FileTools, FileList, FileMenu } from './FileLinks.tsx'
 import { PromptEditor, RichText } from './PromptEditor.tsx'
+import { promptLimit } from './prompt-markdown.ts'
 import {
   ArrowUp,
   Bug,
@@ -258,7 +259,7 @@ export function Detail({
   const [loadError, setLoadError] = useState('')
   const [tab, setTab] = useState<'chat' | 'files' | 'activity' | 'reports'>('chat')
   const scroller = useRef<HTMLDivElement>(null)
-  const composer = useRef<HTMLTextAreaElement>(null)
+  const composer = useRef<HTMLElement>(null)
   const follow = useRef(true)
   const older = useRef(0)
   const { pending, perform, error } = usePending(report)
@@ -274,6 +275,7 @@ export function Detail({
   const currentOptions = pickOptions(state.models, { ...t, preferred: undefined })
   const canSend =
     !!text.trim() &&
+    text.length <= promptLimit &&
     !pending &&
     !saving &&
     state.connected &&
@@ -797,11 +799,9 @@ export function Detail({
                 </p>
               )}
             <PromptEditor
-              rows={2}
               ref={composer}
               aria-label="메시지 입력"
               value={text}
-              maxLength={32000}
               disabled={!state.connected || pending}
               placeholder={
                 steering
@@ -815,12 +815,7 @@ export function Detail({
                         : agentNames[options.agent || 'codex'] + '에 메시지 보내기'
               }
               onValue={setText}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-                  e.preventDefault()
-                  send()
-                }
-              }}
+              onSend={send}
             />
             <div className="compose-bottom">
               {!steering && (
