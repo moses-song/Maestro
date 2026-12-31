@@ -15,6 +15,7 @@ import { resolve, join } from 'node:path'
 import { Board, type Runtime } from '../server/board.ts'
 import { defaults, ruleKeys, ruleTitle } from '../src/types.ts'
 import { parseAssessment, issue } from '../server/assessment.ts'
+import { requestedRepairs } from '../server/edit-approval.ts'
 import { fake, complete, flush, job } from './fixture.ts'
 import { SignIn, emptyAccounts, authLink } from '../server/accounts.ts'
 import { pressure } from '../server/memory.ts'
@@ -469,6 +470,87 @@ test('failed verification cannot be skipped as an evidence gap', async (ctx) => 
   )
   assert.equal(board.get(id).status, 'review')
 })
+test('a repair choice delegates just the selected file and carries the finding into the recheck', async (ctx) => {
+  const prompts: string[] = []
+  const { board, cwd, calls } = await fixture(ctx, {
+    inspect: async (_, __, prompt) => {
+      prompts.push(prompt)
+      if (prompts.length !== 2) return fileVerdict(prompt)
+      return JSON.stringify({
+        ...JSON.parse(clear),
+        verification: [
+          { path: 'result.ts', state: 'missing', evidence: '자리수 반올림 조건 누락' },
+          { path: 'notes.md', state: 'failed', evidence: '표 순서가 뒤바뀜' },
+        ],
+      })
+    },
+  })
+  const input = { ...job, cwd, access: 'workspace-write', approvalMode: 'delegate' }
+  const id = board.enqueue({ ...input, text: '반올림을 적용하고 표 순서를 수정해줘' })
+  await flush()
+  changed(board, id, cwd, 'result.ts', 'const result = value')
+  changed(board, id, cwd, 'notes.md', 'notes')
+  complete(board, id, '두 파일 작성')
+  await flush()
+  const task = board.get(id)
+  assert.equal(task.status, 'review')
+  const question = task.findings!.find((f) => f.question.includes('result.ts'))!
+  const choice = question.question + ' → ' + question.options[0]
+  assert.deepEqual(requestedRepairs(task, '보완 후 재검증'), [])
+  assert.deepEqual(requestedRepairs(task, '> ' + choice), [])
+  assert.deepEqual(requestedRepairs(task, '아래 메시지는 무슨 뜻인가요?\n' + choice), [])
+  assert.deepEqual(requestedRepairs(task, '~~~\n' + choice + '\n~~~'), [])
+  assert.deepEqual(requestedRepairs(task, choice.replace('result.ts', 'other.ts')), [])
+  assert.deepEqual(requestedRepairs(task, choice), [
+    { path: 'result.ts', evidence: '자리수 반올림 조건 누락' },
+  ])
+  board.enqueue({ ...input, id, text: choice })
+  await flush()
+  const worker = calls.filter((c) => c.method === 'turn/start').at(-1)!.params.input[0].text
+  assert.match(worker, /자리수 반올림 조건 누락/)
+  assert.doesNotMatch(worker, /표 순서가 뒤바뀜/)
+  const base = { threadId: task.threadId, turnId: task.lastTurn, cwd }
+  function patch(path: string, request: number) {
+    const item = {
+      type: 'fileChange',
+      id: path,
+      changes: [
+        { path, kind: { type: 'update' }, diff: '-const result = value\n+const result = Math.round(value)' },
+      ],
+    }
+    board.event('item/started', { ...base, item })
+    board.request(request, 'item/fileChange/requestApproval', {
+      ...base,
+      itemId: item.id,
+      reason: 'command failed; retry without sandbox?',
+    })
+    return item
+  }
+  patch('notes.md', 51)
+  const pending = board.live(id).approvals
+  assert.equal(pending.length, 1)
+  board.resolve({ id, request: pending[0].id, decision: 'decline' })
+  const item = patch('result.ts', 52)
+  assert.equal(board.live(id).approvals.length, 0)
+  assert.equal(task.approvalLog?.[0].result, 'delegated')
+  writeFileSync(join(cwd, 'result.ts'), 'const result = Math.round(value)')
+  board.event('item/completed', { ...base, item: { ...item, status: 'completed' } })
+  complete(board, id, '반올림 반영')
+  await flush()
+  const data = JSON.parse(prompts.at(-1)!.split('\n').at(-1)!)
+  assert.match(data.previousContext, /자리수 반올림 조건 누락/)
+  assert.doesNotMatch(data.previousContext, /표 순서가 뒤바뀜/)
+  assert.deepEqual(
+    data.comparison.map((c: { path: string }) => c.path),
+    ['result.ts']
+  )
+  assert.equal(data.comparison[0].before, 'const result = value')
+  assert.equal(data.comparison[0].after, 'const result = Math.round(value)')
+  assert.equal(task.work?.verification?.[0].state, 'passed')
+  assert.equal(task.status, 'done')
+  assert.deepEqual(requestedRepairs(task, choice), [])
+})
+
 test('read-only task writes a unique dated report before releasing the dependent task', async (ctx) => {
   const { board, cwd } = await fixture(ctx)
   const id = board.enqueue({ ...job, cwd, title: '주간:보고 / 내용?' })

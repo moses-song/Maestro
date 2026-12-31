@@ -418,6 +418,7 @@ test('retry reasons cannot authorize unrequested edits, protected paths or broad
     { kind: { type: 'update', unknown: true } },
     { diff: '-delete everything' },
     { diff: '+ user@example.invalid' },
+    { diff: '+safe\n+++ user@example.invalid' },
     { diff: '+' + 'x'.repeat(64000) },
   ]) {
     assert.equal(
@@ -425,6 +426,62 @@ test('retry reasons cannot authorize unrequested edits, protected paths or broad
       'ask'
     )
   }
+})
+
+test('named edits separate targets from reference files and quoted examples', async (ctx) => {
+  const { t, cwd, base } = await setup(ctx)
+  const target = 'docs/sample.md'
+  const reference = 'docs/notes.md'
+  writeFileSync(join(cwd, reference), 'reference')
+  const update = (path: string) => ({ path, kind: { type: 'update' }, diff: '-notes\n+changed' })
+  const addition = { path: 'docs/new.md', kind: { type: 'add' }, diff: '+new' }
+  for (const text of [
+    'docs/notes.md를 참고해서 docs/sample.md만 수정해줘',
+    'docs/sample.md만 수정해줘. docs/notes.md는 읽기만 해.',
+    'docs/notes.md는 수정하지 말고 docs/sample.md만 변경해줘',
+    'docs/notes.md는 읽기만 하고 docs/sample.md만 수정해줘',
+    'docs/notes.md를 참고하여 docs/sample.md만 고쳐줘',
+    'Update docs/sample.md using docs/notes.md as a reference.',
+    'docs/sample.md를 보완하고 다시 검증해줘',
+    '예시를 참고해서 docs/sample.md를 수정해줘',
+    'Modify docs/sample.md only. Read docs/notes.md for context.',
+    'Read docs/notes.md and update docs/sample.md.',
+    'docs/sample.md를 수정한 후 재검증해줘',
+    'docs/notes.md는 참고용, docs/sample.md만 수정해줘',
+    'docs/sample.md → 보완해줘',
+    '다음 파일을 수정해줘\n- docs/sample.md',
+  ]) {
+    const task = { ...t, editScope: requestedEdits(text) }
+    const check = (...changes: Payload[]) =>
+      decideApproval(task, file, base, { id: base.itemId, type: 'fileChange', changes })?.action
+    assert.equal(check(update(target)), 'allow', text)
+    assert.equal(check(update(reference)), 'ask', text)
+    assert.equal(check(update(target), update(reference)), 'ask', text)
+    assert.equal(check(update(target), addition), 'ask', text)
+  }
+  assert.deepEqual(requestedEdits('docs/sample.md만', 'project'), [target])
+  assert.deepEqual(requestedEdits('"docs/my notes.md" → 보완해줘'), ['docs/my notes.md'])
+  assert.equal(requestedEdits('수정은 그만해', 'project'), undefined)
+  assert.equal(requestedEdits('새 파일을 추가해줘'), undefined)
+  assert.equal(requestedEdits('문서에 “파일을 변경해 주세요”라고 적혀 있는지 찾아줘'), undefined)
+  assert.equal(
+    requestedEdits('생성 · docs/sample.md 항목을 보완하고 다시 확인할까요? → 보완 후 재검증'),
+    undefined
+  )
+  const folder = join(cwd, 'project with spaces')
+  mkdirSync(folder)
+  const path = join(folder, 'sample.md')
+  writeFileSync(path, 'notes')
+  const absolute = { ...t, cwd: folder, editScope: requestedEdits(path + ' 파일을 수정해줘') }
+  assert.equal(
+    decideApproval(
+      absolute,
+      file,
+      { ...base, cwd: folder },
+      { id: base.itemId, type: 'fileChange', changes: [update(path)] }
+    )?.action,
+    'allow'
+  )
 })
 
 test('only current instructions confer edit scope, with explicit filenames narrowing it', () => {

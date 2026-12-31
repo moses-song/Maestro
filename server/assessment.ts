@@ -5,6 +5,7 @@ import {
   rules,
   type Assessment,
   type Finding,
+  fileRepair,
   verificationLabels,
   type Settings,
   type Task,
@@ -110,8 +111,8 @@ export function parseAssessment(
         issue(
           'validation',
           verificationLabels[row.state] + ' · ' + row.criterion + '\n' + row.evidence,
-          row.criterion + ' 항목을 보완하고 다시 확인할까요?',
-          ['보완 후 재검증']
+          fileRepair.question(row.criterion),
+          [fileRepair.option]
         )
       )
     }

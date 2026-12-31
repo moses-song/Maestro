@@ -46,7 +46,7 @@ import {
 } from '../src/types.ts'
 import { assessmentPrompt, issue, parseAssessment, workerInstructions } from './assessment.ts'
 import { queryLabel } from './approval-scope.ts'
-import { requestedEdits } from './edit-approval.ts'
+import { requestedEdits, requestedRepairs } from './edit-approval.ts'
 import type { FileReview } from './file-review.ts'
 import { RunEvidence, commandLabel } from './verification.ts'
 import { runClaude, claudeModels, claudeAlias } from './claude.ts'
@@ -256,6 +256,7 @@ export class Board {
       scopedGitApprovalAvailable: true,
       fileReviewAvailable: true,
       scopedEditsAvailable: true,
+      scopedRepairsAvailable: true,
       scopedReadsAvailable: true,
       focusedReviewAvailable: true,
       reviewTraceAvailable: true,
@@ -828,9 +829,14 @@ export class Board {
         `다른 창에서 진행 중인 ${agentNames[old.agent || 'codex']} 작업이 있습니다. 끝난 뒤 다시 보내세요.`
       )
     }
+    const repairs = requestedRepairs(old, job.text)
     job.editScope = requestedEdits(
       job.text,
-      old?.work?.stage === 'before' ? old.queued?.editScope : undefined
+      old?.work?.stage === 'before'
+        ? old.queued?.editScope
+        : repairs.length
+          ? repairs.map((r) => r.path)
+          : undefined
     )
     if (old?.work?.stage === 'before' && old.queued) {
       job.text = validatedText(
@@ -848,9 +854,14 @@ export class Board {
       )
     }
     if (old?.status === 'review' && old.work?.stage === 'after' && old.findings?.some((f) => !f.skipped)) {
-      const questions = old.findings
-        .filter((f) => !f.skipped)
-        .map((f) => f.question || f.detail)
+      // Preserve the reason for the selected correction as quoted data. Do not
+      // feed reviewer text to the edit policy or turn it into a user instruction.
+      const questions = [
+        ...repairs.map(
+          (r) => '파일 검토 사유(인용) · ' + r.path + ' — ' + r.evidence.replace(/[\r\n]+/g, ' ')
+        ),
+        ...old.findings.filter((f) => !f.skipped).map((f) => f.question || f.detail),
+      ]
         .join('\n')
         .slice(0, 5000)
       job.text = validatedText(
@@ -912,6 +923,7 @@ export class Board {
         t.work.context = JSON.stringify({
           previousRequest: previous.prompt.slice(0, 3000),
           previousResult: previous.answer.slice(-4000),
+          ...(repairs.length ? { requestedRepairs: repairs } : {}),
         })
       } else if (previous?.stage === 'before' && old) {
         t.work.context = previous.context
@@ -1222,8 +1234,10 @@ export class Board {
     if (run.cancelling) return this.finish(run, 'stopped', '실행 전 취소됨')
     const workPath = this.runtime && job.access === 'workspace-write' ? scratch(t) : undefined
     if (t.work) t.work.stage = undefined
-    if (workPath && checks.includes('validation') && (run.settings.review === 'rules' || job.reviewer))
+    if (workPath && checks.includes('validation') && (run.settings.review === 'rules' || job.reviewer)) {
       run.activity.beginFiles(run.input)
+      if (Array.isArray(job.editScope)) for (const path of job.editScope) run.activity.captureFile(path)
+    }
     const instructions = workerInstructions(run.settings, workPath)
     t.info = agentNames[t.agent || 'codex'] + ' · 실행 중'
     this.notify()
