@@ -417,11 +417,13 @@ dialog::backdrop {
 }
 .md-editor {
   min-width: 0;
+  container-type: inline-size;
 }
 .md-tools {
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px;
   margin-bottom: 7px;
   font-size: 12px;
   color: #63728b;
@@ -444,6 +446,34 @@ dialog::backdrop {
   background: #edf2ff;
   color: #284fc8;
 }
+.md-layouts {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid #e2e7f0;
+  border-radius: 9px;
+  background: #f6f8fc;
+}
+.md-layouts button {
+  white-space: nowrap;
+  font-size: 12px;
+}
+.md-layouts button[aria-pressed='true'] {
+  color: #264cbb;
+  background: white;
+  box-shadow: 0 1px 3px #26365026;
+  font-weight: 650;
+}
+.md-body {
+  position: relative;
+  min-width: 0;
+}
+.md-split {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: stretch;
+}
 .md-editor textarea {
   width: 100%;
   display: block;
@@ -453,13 +483,62 @@ dialog::backdrop {
   border-radius: 9px;
   background: #f7f9fd;
   padding: 10px 13px;
-  margin-top: 8px;
+  min-width: 0;
   font-size: 14px;
   max-height: min(26dvh, 250px);
   overflow: auto;
 }
 .compose .md-preview {
   max-height: min(18dvh, 175px);
+}
+.md-body .md-preview {
+  margin-top: 0;
+  min-width: 0;
+  overscroll-behavior: contain;
+}
+.md-body .md-preview:focus-visible {
+  outline: 2px solid #748df5;
+  outline-offset: -2px;
+}
+.md-body.md-only textarea {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  min-height: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  padding: 0;
+}
+.md-body.md-only > .md-preview {
+  max-height: min(29dvh, 320px);
+}
+@container (min-width: 550px) {
+  .md-split {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .md-split .md-preview {
+    max-height: min(25dvh, 250px);
+  }
+  .compose .md-split textarea,
+  .compose .md-split .md-preview {
+    min-height: 95px;
+    max-height: min(22dvh, 210px);
+  }
+}
+@container (max-width: 390px) {
+  .md-layouts button {
+    padding: 4px 6px;
+  }
+  .md-layouts svg {
+    display: none;
+  }
+  .md-tools {
+    gap: 4px;
+  }
+  .compose .md-split .md-preview {
+    max-height: 14dvh;
+  }
 }
 .prompt-text > :first-child,
 .prompt-text .table-over table {

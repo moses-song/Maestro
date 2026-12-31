@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { defaults, ruleKeys } from '../src/types.ts'
 import { parseAssessment, issue, assessmentPrompt } from '../server/assessment.ts'
 import { fake, job } from './fixture.ts'
-import { clipboardTable, insideFence, hasMarkdownTable } from '../src/markdown-table.ts'
+import { clipboardTable, insideFence, hasMarkdown, hasMarkdownTable } from '../src/markdown-table.ts'
 import { RunEvidence } from '../server/verification.ts'
 import { messageOf } from '../server/policy.ts'
 
@@ -112,6 +112,20 @@ test('a missing check, no evidence, or an inconclusive result holds completion s
   )
   assert.deepEqual(parseAssessment(review({ verification: undefined }), defaults, 'after').findings, [])
 })
+test('unresolved rows distinguish missing paths, duplicates, malformed responses and unavailable content', () => {
+  const reason = (verification: unknown[], row: import('../server/file-review.ts').Comparison = file) =>
+    parseAssessment(review({ verification }), defaults, 'after', [row]).verification[0].evidence
+  assert.match(reason([]), /일치하는 판정이 없/)
+  assert.match(reason([passed, passed]), /여러 건/)
+  assert.match(reason([{ ...passed, state: 'unknown' }]), /판정 상태/)
+  assert.match(reason([{ ...passed, evidence: '' }]), /사유가 비어/)
+  assert.match(
+    reason([{ ...passed, state: 'unverified', evidence: '문맥 부족' }], { ...file, partial: true }),
+    /문맥 부족.*일부 내용/
+  )
+  assert.match(reason([passed], { ...file, after: null, note: '512 KiB 초과' }), /512 KiB/)
+})
+
 test('only paths on the comparison table can produce a finding, missing decisions are grouped', () => {
   const plan = [file, { ...file, path: '시간표.csv' }]
   const unrelated = { path: '배포 여부', state: 'failed', evidence: '없음' }
@@ -164,6 +178,25 @@ test('the reviewer receives bounded structured test counts after retries without
   for (let i = 0; i < 100; i++) record('node --test', 0, '# tests 300')
   assert.equal(data.snapshot().checks.length, 24)
 })
+test('Markdown layouts recognize typed and pasted formatting without converting ordinary text', () => {
+  for (const text of [
+    '## 업무',
+    '설명\n- 항목',
+    '1. 다음',
+    '> 인용',
+    '**중요**',
+    '_강조_',
+    '~~삭제~~',
+    '`code`',
+    '```ts\nconst n=1',
+    '[링크](https://example.invalid)',
+    '이름 | 번호\n--- | ---\n가 | 1',
+  ])
+    assert.ok(hasMarkdown(text), text)
+  for (const text of ['한글 입력 중', 'a_b_c.txt', '2026-12-31', '한 줄\n두 줄', 'a | b', '3 * 4', '#1234'])
+    assert.equal(hasMarkdown(text), false, text)
+})
+
 test('Excel paste becomes a Markdown table without consuming free text or code', () => {
   const table = clipboardTable('업무\t담당\r\nA|B\t기획\r\n')!
   assert.equal(table, '| 업무 | 담당 |\n| --- | --- |\n| A\\|B | 기획 |')

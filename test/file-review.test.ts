@@ -12,6 +12,7 @@ import {
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { RunEvidence, verificationFor } from '../server/verification.ts'
+import { appendRecheck } from '../server/file-review.ts'
 import { messageOf } from '../server/policy.ts'
 import { fake, job, flush, complete } from './fixture.ts'
 import { Board } from '../server/board.ts'
@@ -196,4 +197,63 @@ test('validation-only skips preflight and no-change tasks, disabling validation 
   assert.deepEqual(JSON.parse(prompts[0].split('\n').at(-1)!).reviewRules, ['4. 추가 비용 발생'])
   assert.equal(task.status, 'done')
   assert.deepEqual(task.work?.verification, [])
+})
+
+test('excerpts use changed line positions even when repeated boilerplate comes first', (ctx) => {
+  const { log, write, change } = fixture(ctx)
+  const source = Array.from({ length: 2000 }, (_, i) => 'const item' + i + ' = 100')
+  write('data.ts', source.join('\n'))
+  log.beginFiles('값을 200으로 바꿔줘')
+  log.captureFile('data.ts')
+  // One diff hunk with a long run of repeated punctuation before the edits.
+  const patch = ['@@ -1,2000 +1,2080 @@', ...Array<string>(80).fill('+}')]
+  for (let i = 0; i < source.length; i++) {
+    if (![200, 920, 1700].includes(i)) {
+      patch.push(' ' + source[i])
+      continue
+    }
+    patch.push('-' + source[i])
+    source[i] = 'const item' + i + ' = 200'
+    patch.push('+' + source[i])
+  }
+  source.unshift(...Array<string>(80).fill('}'))
+  write('data.ts', source.join('\n'))
+  change('data.ts', 'update', patch.join('\n'))
+  const [c] = log.compareFiles(log.snapshot().changes).comparison
+  for (const i of [200, 920, 1700]) {
+    assert.ok(c.before?.includes('item' + i + ' = 100'))
+    assert.ok(c.after?.includes('item' + i + ' = 200'))
+  }
+  assert.ok(c.before!.length + c.after!.length <= 6000)
+})
+
+test('a mixed recheck reserves space, masks content and explains unavailable files', (ctx) => {
+  const { log, write, change, cwd } = fixture(ctx)
+  const targets = ['review.md', 'absent.md', 'bundle.ts', 'packed.txt', 'image.jpg', 'protected.md'].map(
+    (path) => ({ path, kind: 'update' as const, reason: '미판정' })
+  )
+  write('review.md', '검토 내용\npassword = placeholder')
+  write('bundle.ts', 'a'.repeat(512 * 1024 + 1))
+  write('packed.txt', Buffer.from([0, 2, 3]))
+  write('image.jpg', Buffer.from([1, 2, 3]))
+  write('protected.md', 'password = placeholder')
+  log.beginFiles('추가 지시로 여러 파일 생성')
+  for (let i = 0; i < 10; i++) {
+    const path = 'new' + i + '.md'
+    write(path, '새 내용\n'.repeat(2000))
+    change(path, 'add')
+  }
+  const files = log.compareFiles(log.snapshot().changes, targets)
+  appendRecheck(cwd, files, targets)
+  const rows = files.comparison.slice(10)
+  assert.equal(rows.length, targets.length)
+  assert.match(rows[0].after!, /검토 내용/)
+  assert.doesNotMatch(JSON.stringify(files), /placeholder/)
+  for (const [i, re] of [/변경 전 본문/, /파일이 없/, /512 KiB/, /이진/, /형식/, /보호 처리/].entries()) {
+    assert.match(rows[i].note!, re)
+    if (i) assert.equal(rows[i].after, null)
+  }
+  assert.ok(
+    files.comparison.reduce((n, c) => n + (c.before?.length ?? 0) + (c.after?.length ?? 0), 0) <= 48000
+  )
 })
