@@ -28,7 +28,7 @@ async function localMetadataSafe(root: string, git: (...args: string[]) => Promi
     )
       continue
     if (
-      /^(?:core\.(?:hookspath|worktree|pager)|pager\.(?:status|diff|log|branch)|diff\.(?:external|.+\.(?:command|textconv))|extensions\.partialclone|remote\..+\.promisor|submodule\..+|log\.showsignature)$/i.test(
+      /^(?:core\.(?:hookspath|worktree|pager)|pager\.(?:status|diff|log|branch|grep)|diff\.(?:external|.+\.(?:command|textconv))|extensions\.partialclone|remote\..+\.promisor|submodule\..+|log\.showsignature)$/i.test(
         key
       )
     )

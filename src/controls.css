@@ -414,6 +414,41 @@ progress::-webkit-progress-value {
 .rule-list p {
   font-size: 13px;
 }
+.settings .custom-rules .row {
+  justify-content: space-between;
+}
+.settings .custom-rules button.secondary {
+  padding: 6px 10px;
+  font-size: 13px;
+}
+.custom-rule {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 12px;
+  border-radius: 10px;
+  background: #f6f8fd;
+}
+.settings .custom-rule input[type='text'],
+.settings .custom-rule textarea {
+  font: inherit;
+  font-size: 14px;
+  color: #29344c;
+  width: 100%;
+  min-width: 0;
+  height: auto;
+  line-height: 1.5;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  background: white;
+  border-radius: 7px;
+  resize: vertical;
+  cursor: text;
+}
+.settings .custom-rule input[type='text']:focus,
+.settings .custom-rule textarea:focus {
+  outline: 2px solid var(--blue);
+}
 .settings .mem-status {
   background: #f7f9ff;
 }

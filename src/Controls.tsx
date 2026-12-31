@@ -15,10 +15,14 @@ import {
   LoaderCircle,
   Bot,
   UsersRound,
+  Plus,
+  Trash2,
 } from 'lucide-react'
 import {
   agentNames,
   defaults,
+  customRuleLimits,
+  type CustomRule,
   ruleKeys,
   ruleTitle,
   rules,
@@ -317,7 +321,8 @@ export function Roles({
           {(state.settings.checks ?? ruleKeys).includes('validation') &&
             '파일을 만들거나 수정하면 검토 모델에 변경 전후 비교표를 보냅니다.'}
           {state.settings.review === 'rules' &&
-            (state.settings.checks ?? ruleKeys).some((k) => k !== 'validation') &&
+            ((state.settings.checks ?? ruleKeys).some((k) => k !== 'validation') ||
+              state.settings.customRules?.some((r) => r.enabled)) &&
             ' 실행 전 결정 사항을 한 번 확인합니다.'}
         </p>
       )}
@@ -403,6 +408,10 @@ export function SettingsForm({
   const [tab, switchTab] = useState(initial || 'review')
   const { pending, perform, error } = usePending(report)
   const checks = form.checks || ruleKeys
+  const custom = form.customRules ?? []
+  const updateRule = (index: number, patch: Partial<CustomRule>) =>
+    set({ ...form, customRules: custom.map((r, i) => (i === index ? { ...r, ...patch } : r)) })
+  const empty = !checks.length && !custom.some((r) => r.enabled)
   const mem = state.memory
   const [cleaned, setCleaned] = useState('')
   return (
@@ -491,7 +500,76 @@ export function SettingsForm({
                 </label>
               ))}
             </section>
+            {state.customRulesAvailable && (
+              <section className="custom-rules">
+                <div className="row">
+                  <strong>내 검토 기준</strong>
+                  <button
+                    className="secondary"
+                    type="button"
+                    disabled={custom.length >= customRuleLimits.count}
+                    onClick={() =>
+                      set({ ...form, customRules: [...custom, { title: '', condition: '', enabled: true }] })
+                    }
+                  >
+                    <Plus size={15} /> 기준 추가
+                  </button>
+                </div>
+                <p>
+                  {form.review === 'rules'
+                    ? '현재 계정에 최대 10개까지 저장합니다. 폴더 수정 업무를 시작하기 전과 작업 중에 언제 질문할지 적어 주세요.'
+                    : '저장한 기준은 완료 방식을 ‘기준에 걸릴 때만 검토’로 바꾸면 적용됩니다.'}
+                </p>
+                {custom.map((rule, i) => (
+                  <div className="custom-rule" key={i}>
+                    <div className="row">
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={rule.enabled}
+                          aria-label={`기준 ${i + 1} 사용`}
+                          onChange={(e) => updateRule(i, { enabled: e.target.checked })}
+                        />
+                        {rule.enabled ? '사용' : '사용 안 함'}
+                      </label>
+                      <button
+                        type="button"
+                        className="secondary"
+                        aria-label={`기준 ${i + 1} 삭제`}
+                        onClick={() => set({ ...form, customRules: custom.filter((_, n) => n !== i) })}
+                      >
+                        <Trash2 size={14} /> 삭제
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      aria-label={`기준 ${i + 1} 이름`}
+                      placeholder="기준 이름 (예: 운영 환경 변경)"
+                      autoFocus={!rule.title}
+                      required
+                      maxLength={customRuleLimits.title}
+                      value={rule.title}
+                      onChange={(e) => updateRule(i, { title: e.target.value })}
+                    />
+                    <textarea
+                      aria-label={`기준 ${i + 1} 조건`}
+                      required
+                      rows={2}
+                      maxLength={customRuleLimits.condition}
+                      placeholder="예: 운영 데이터베이스의 구조를 바꾸기 전에 대상과 복구 방법을 물어보기"
+                      value={rule.condition}
+                      onChange={(e) => updateRule(i, { condition: e.target.value })}
+                    />
+                  </div>
+                ))}
+                <p>
+                  켜 둔 기준은 작업자와 검토 모델에 전달됩니다. 비밀정보는 입력하지 마세요. 명령 실행 권한은
+                  바뀌지 않습니다.
+                </p>
+              </section>
+            )}
             <p>대조할 수 없는 파일은 한 번에 묻습니다. Codex 실행 권한은 실행·동기화에서 설정합니다.</p>
+            {empty && <p role="alert">검토 기준을 하나 이상 켜 주세요.</p>}
           </>
         )}
         {tab === 'run' && (
@@ -513,6 +591,8 @@ export function SettingsForm({
                 <div className="policy-guide">
                   <strong>대신 승인</strong>
                   <span>
+                    {state.customRulesAvailable &&
+                      '로컬 Maestro 상태·스킬, 개발 도구 버전과 파일 목록 정렬 · '}
                     {state.scopedEditsAvailable
                       ? '작업 폴더의 복합 조회·검색과 로컬 Git 이력 확인 · 폴더 수정 시 하위 폴더·텍스트 문서 생성과 직접 지시한 파일 수정'
                       : state.scopedReadsAvailable
@@ -666,7 +746,7 @@ export function SettingsForm({
           <button type="button" className="secondary" onClick={close}>
             취소
           </button>
-          <button className="primary" disabled={pending || !checks.length}>
+          <button className="primary" disabled={pending || empty}>
             <Check size={16} />
             저장
           </button>

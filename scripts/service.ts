@@ -58,6 +58,7 @@ async function restartWhenIdle(
     | 'scopedRepairsAvailable'
     | 'fileRecheckAvailable'
     | 'fileTraceAvailable'
+    | 'customRulesAvailable'
     | 'scopedReadsAvailable'
     | 'focusedReviewAvailable'
     | 'reviewTraceAvailable'
@@ -113,7 +114,9 @@ async function restartWhenIdle(
   console.log('Dashboard stayed busy. No running work was interrupted.')
 }
 try {
-  if (process.argv[2] === 'apply-file-trace') {
+  if (process.argv[2] === 'apply-custom-rules') {
+    await restartWhenIdle('customRulesAvailable')
+  } else if (process.argv[2] === 'apply-file-trace') {
     await restartWhenIdle('fileTraceAvailable')
   } else if (process.argv[2] === 'apply-file-recheck') {
     await restartWhenIdle('fileRecheckAvailable')
